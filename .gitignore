@@ -1,0 +1,16 @@
+# PlatformIO, editors and Python environments
+.pio/
+.vscode/
+.idea/
+.venv/
+__pycache__/
+*.py[cod]
+
+# Local build outputs and backup archives
+*.bin
+*.elf
+*.map
+*.zip
+*.log
+.DS_Store
+Thumbs.db

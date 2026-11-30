@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>超声波测距调试台 · DYP-L08</title>
+<link rel="stylesheet" href="static/style.css">
+</head>
+<body>
+<nav aria-label="Sensors" style="display:flex;gap:1.25rem;padding:.65rem 1rem;border-bottom:1px solid #61707e"><a style="color:inherit" href="/imu/">Yabo IMU</a><a style="color:inherit" href="/depth/">&#27700;&#28145;</a><a style="color:inherit" href="/ultrasonic/">&#36229;&#22768;&#27874;</a></nav>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="logo"></span>
+    <div>
+      <h1>超声波测距调试台</h1>
+      <p>DYP-L08-V3.0 · UART 触发 / Modbus-RTU · 距离 / 回波 / 幅值</p>
+    </div>
+  </div>
+
+  <div class="connect">
+    <select id="portSel" title="串口"></select>
+    <select id="baudSel" title="波特率">
+      <option value="115200" selected>115200</option>
+      <option value="76800">76800</option>
+      <option value="57600">57600</option>
+      <option value="38400">38400</option>
+      <option value="19200">19200</option>
+      <option value="14400">14400</option>
+      <option value="9600">9600</option>
+      <option value="4800">4800</option>
+    </select>
+    <label class="chk"><input type="checkbox" id="simChk"> 模拟</label>
+    <button id="connectBtn" class="btn primary">连接</button>
+    <button id="refreshPorts" class="btn ghost" title="刷新串口列表">↻</button>
+  </div>
+
+  <div class="pills">
+    <span class="pill" id="pillLink"><i class="dot"></i><b>未连接</b></span>
+    <span class="pill" id="pillRate">0.0 Hz</span>
+    <span class="pill" id="pillMode" title="当前协议模式">—</span>
+    <span class="pill" id="pillErr" title="UART 校验错 / Modbus CRC 错">错 0 / 0</span>
+    <span class="pill" id="pillAlarm" title="低于阈值即报警">报警 —</span>
+  </div>
+
+  <div class="globaltools">
+    <select id="windowSel" title="时间窗">
+      <option value="5">5 s</option>
+      <option value="10" selected>10 s</option>
+      <option value="20">20 s</option>
+      <option value="60">60 s</option>
+    </select>
+    <button id="probeBtn" class="btn" title="自动识别模组讲哪种协议">探测协议</button>
+    <button id="pauseAll" class="btn ghost">暂停</button>
+    <button id="clearAll" class="btn ghost">清空</button>
+  </div>
+</header>
+
+<div id="banner" class="banner hidden"></div>
+
+<main class="layout">
+
+  <!-- ============================ 左：曲线 ============================ -->
+  <section class="charts" id="charts">
+
+    <article class="card chart" data-chart="distance">
+      <header>
+        <h2>距离 <span class="unit">mm</span></h2>
+        <div class="legend">
+          <span class="lg raw">原始</span><span class="lg filt">滤波</span>
+        </div>
+        <div class="vnow" data-now="distance">—</div>
+        <div class="tools">
+          <button class="btn tiny" data-act="freeze">暂停</button>
+          <button class="btn tiny" data-act="reset">复位</button>
+        </div>
+      </header>
+      <div class="cwrap"><canvas></canvas></div>
+    </article>
+
+    <article class="card chart" data-chart="echo">
+      <header>
+        <h2>回波距离 <span class="unit">mm</span></h2>
+        <div class="legend">
+          <span class="lg e1">回波1</span><span class="lg e2">回波2</span><span class="lg e3">回波3</span>
+        </div>
+        <div class="vnow" data-now="echo">—</div>
+        <div class="tools">
+          <button class="btn tiny" data-act="freeze">暂停</button>
+          <button class="btn tiny" data-act="reset">复位</button>
+        </div>
+      </header>
+      <div class="cwrap"><canvas></canvas></div>
+    </article>
+
+    <article class="card chart" data-chart="amp">
+      <header>
+        <h2>回波幅值 <span class="unit">mV</span></h2>
+        <div class="legend">
+          <span class="lg e1">幅值1</span><span class="lg e2">幅值2</span><span class="lg e3">幅值3</span>
+        </div>
+        <div class="vnow" data-now="amp">—</div>
+        <div class="tools">
+          <button class="btn tiny" data-act="freeze">暂停</button>
+          <button class="btn tiny" data-act="reset">复位</button>
+        </div>
+      </header>
+      <div class="cwrap"><canvas></canvas></div>
+    </article>
+
+    <article class="card chart" data-chart="timing">
+      <header>
+        <h2>帧间隔 <span class="unit">ms</span></h2>
+        <div class="legend"><span class="lg d">Δt</span></div>
+        <div class="vnow" data-now="timing">—</div>
+        <div class="tools">
+          <button class="btn tiny" data-act="freeze">暂停</button>
+          <button class="btn tiny" data-act="reset">复位</button>
+        </div>
+      </header>
+      <div class="cwrap"><canvas></canvas></div>
+    </article>
+
+  </section>
+
+  <!-- ============================ 右：面板 ============================ -->
+  <aside class="side">
+
+    <section class="card" id="readoutCard">
+      <header><h2>实时距离</h2><span class="hint" id="stateText">—</span></header>
+      <div class="bigval"><b id="bigDist">—</b><span class="bigunit" id="bigUnit">mm</span></div>
+      <div class="subval">
+        <span id="distCm">— cm</span>
+        <span id="distM">— m</span>
+        <span id="distSeq">#—</span>
+      </div>
+      <div class="readout">
+        <div class="ro">滤波后 <span class="u">mm</span><b data-cell="filtered">—</b></div>
+        <div class="ro">窗口最小 <span class="u">mm</span><b data-cell="min">—</b></div>
+        <div class="ro">窗口最大 <span class="u">mm</span><b data-cell="max">—</b></div>
+        <div class="ro">窗口均值 <span class="u">mm</span><b data-cell="avg">—</b></div>
+        <div class="ro">帧间隔 <span class="u">ms</span><b data-cell="dt">—</b></div>
+        <div class="ro">回波 1/2/3 <span class="u">mm</span><b data-cell="echoes">—</b></div>
+        <div class="ro">幅值 1/2/3 <span class="u">mV</span><b data-cell="amps">—</b></div>
+      </div>
+    </section>
+
+    <section class="card">
+      <header><h2>采集设置</h2><span class="hint" id="cfgHint">—</span></header>
+      <div class="field">
+        <label>协议模式</label>
+        <select id="modeSel">
+          <option value="auto" selected>自动探测</option>
+          <option value="uart">UART 触发读数</option>
+          <option value="modbus">Modbus 寄存器轮询</option>
+          <option value="listen">仅监听（不发）</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>轮询方案 <span class="hint" id="profileHint">—</span></label>
+        <select id="profileSel"></select>
+      </div>
+      <div class="field">
+        <label>采集间隔 <output id="intOut">50 ms</output></label>
+        <input type="range" id="intRange" min="20" max="500" step="5" value="50">
+      </div>
+      <div class="field">
+        <label>UART 触发方式</label>
+        <select id="triggerSel">
+          <option value="byte" selected>发 0x00 字节（TX→RX）</option>
+          <option value="rts">RTS 控制线</option>
+          <option value="dtr">DTR 控制线</option>
+          <option value="none">不触发（模组自己发）</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>报警阈值 <output id="thrOut">关</output></label>
+        <input type="range" id="thrRange" min="0" max="3000" step="25" value="0">
+      </div>
+      <div class="field two">
+        <div>
+          <label>中值滤波</label>
+          <select id="medianSel">
+            <option value="1">关</option>
+            <option value="3" selected>3 点</option>
+            <option value="5">5 点</option>
+          </select>
+        </div>
+        <div>
+          <label>平滑 α</label>
+          <select id="emaSel">
+            <option value="1">关</option>
+            <option value="0.5">0.5</option>
+            <option value="0.3" selected>0.3</option>
+            <option value="0.15">0.15</option>
+          </select>
+        </div>
+      </div>
+      <div class="field two">
+        <div>
+          <label>从机地址</label>
+          <input type="text" id="addrIn" value="1" class="num" title="Modbus 从机地址（默认 1）">
+        </div>
+        <div>
+          <label>量程 mm</label>
+          <input type="text" id="rangeIn" value="10000" class="num" title="用于判超量程，默认 10000">
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <header><h2>协议解析</h2><span class="hint" id="parseHint">等待数据</span></header>
+
+      <div class="frames">
+        <div class="fhead">UART 受控帧（4 字节）</div>
+        <div class="fbytes">
+          <span class="fb"><i>帧头</i><b id="uartH0">—</b></span>
+          <span class="fb"><i>Data_H</i><b id="uartH1">—</b></span>
+          <span class="fb"><i>Data_L</i><b id="uartH2">—</b></span>
+          <span class="fb"><i>SUM</i><b id="uartH3">—</b></span>
+        </div>
+        <div class="fnote" id="uartNote">—</div>
+      </div>
+
+      <div class="frames">
+        <div class="fhead">Modbus 最近响应</div>
+        <div class="fhex" id="modbusHex">—</div>
+        <div class="fnote" id="modbusNote">—</div>
+      </div>
+    </section>
+
+    <section class="card">
+      <header><h2>Modbus 寄存器</h2><span class="hint" id="regHint">0x0101</span></header>
+      <div class="row">
+        <input type="text" id="regAddr" value="0x0101" title="寄存器地址，可写 0x0101 或 257">
+        <input type="text" id="regCount" value="1" class="num" title="寄存器数量">
+        <button class="btn small" id="regRead">读出</button>
+      </div>
+      <div class="regtable" id="regTable">点「读出」查看任意寄存器</div>
+      <div class="row">
+        <select id="writePreset" title="要写的寄存器">
+          <option value="0x0208">角度等级 0x0208</option>
+          <option value="0x0207">输出格式 0x0207</option>
+          <option value="0x021F">测距量程 0x021F</option>
+          <option value="0x0200">从机地址 0x0200</option>
+          <option value="0x0201">波特率码 0x0201</option>
+          <option value="0x023C">休眠 0x023C</option>
+        </select>
+        <input type="text" id="writeValue" value="4" class="num" title="写入值（十进制或 0x 十六进制）">
+        <button class="btn small" id="writeBtn">写入</button>
+      </div>
+      <div class="fnote" id="writeHint">写波特率/地址会让当前链路失效，页面上会提示重连。</div>
+    </section>
+
+    <section class="card">
+      <header><h2>链路统计</h2><span class="hint" id="linkText">—</span></header>
+      <div class="kv">
+        <div><span>帧率</span><b id="stRate">0 Hz</b></div>
+        <div><span>采样总数</span><b id="stSamples">0</b></div>
+        <div><span>UART 帧</span><b id="stUart">0</b></div>
+        <div><span>Modbus 包</span><b id="stModbus">0</b></div>
+        <div><span>UART 校验错</span><b id="stChk">0</b></div>
+        <div><span>Modbus CRC 错</span><b id="stCrc">0</b></div>
+        <div><span>Modbus 异常</span><b id="stExc">0</b></div>
+        <div><span>响应超时</span><b id="stTimeout">0</b></div>
+        <div><span>响应延迟</span><b id="stLatency">—</b></div>
+        <div><span>上一帧间隔</span><b id="stDt">—</b></div>
+        <div><span>非法样本</span><b id="stInvalid">0</b></div>
+        <div><span>收发字节</span><b id="stBytes">0 / 0</b></div>
+      </div>
+      <div class="row"><button class="btn small ghost" id="resetStats">清零统计</button></div>
+    </section>
+
+    <section class="card">
+      <header>
+        <h2>原始帧</h2>
+        <span class="hint">tx = 下发</span>
+        <div class="tools"><button class="btn tiny" id="rawToggle">显示</button></div>
+      </header>
+      <pre class="rawlog" id="rawLog">未开启</pre>
+    </section>
+
+    <section class="card">
+      <header><h2>录制</h2><span class="hint" id="recHint">未录制</span></header>
+      <div class="row wrap">
+        <button class="btn small" id="recBtn">开始录制</button>
+        <button class="btn small ghost" id="dlBtn" disabled>下载 CSV</button>
+      </div>
+    </section>
+
+  </aside>
+</main>
+
+<script src="static/app.js"></script>
+</body>
+</html>

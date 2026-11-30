@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>水深水压调试台 · WT-DP03</title>
+<link rel="stylesheet" href="static/style.css">
+</head>
+<body>
+<nav aria-label="Sensors" style="display:flex;gap:1.25rem;padding:.65rem 1rem;border-bottom:1px solid #61707e"><a style="color:inherit" href="/imu/">Yabo IMU</a><a style="color:inherit" href="/depth/">&#27700;&#28145;</a><a style="color:inherit" href="/ultrasonic/">&#36229;&#22768;&#27874;</a></nav>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="logo"></span>
+    <div>
+      <h1>水深水压调试台</h1>
+      <p>WT-DP03 · MS5837 · USB 串口 115200 8N1 · 温度 / 压力 / 深度</p>
+    </div>
+  </div>
+
+  <div class="connect">
+    <select id="portSel" title="串口"></select>
+    <select id="baudSel" title="波特率">
+      <option value="115200" selected>115200</option>
+      <option value="57600">57600</option>
+      <option value="38400">38400</option>
+      <option value="19200">19200</option>
+      <option value="9600">9600</option>
+    </select>
+    <label class="chk"><input type="checkbox" id="simChk"> 模拟</label>
+    <button id="connectBtn" class="btn primary">连接</button>
+    <button id="refreshPorts" class="btn ghost" title="刷新串口列表">↻</button>
+  </div>
+
+  <div class="pills">
+    <span class="pill" id="pillLink"><i class="dot"></i><b>未连接</b></span>
+    <span class="pill" id="pillRate">0.0 Hz</span>
+    <span class="pill" id="pillMode" title="固件配置模式">正常输出</span>
+    <span class="pill" id="pillErr" title="坏行 / 超长行">错 0 / 0</span>
+  </div>
+
+  <div class="globaltools">
+    <select id="windowSel" title="时间窗">
+      <option value="5">5 s</option>
+      <option value="10" selected>10 s</option>
+      <option value="20">20 s</option>
+      <option value="60">60 s</option>
+      <option value="180">180 s</option>
+    </select>
+    <button id="pauseAll" class="btn ghost">暂停</button>
+    <button id="clearAll" class="btn ghost">清空</button>
+  </div>
+</header>
+
+<div id="banner" class="banner hidden"></div>
+
+<main class="layout">
+
+  <!-- ============================ 左：曲线 ============================ -->
+  <section class="charts" id="charts">
+
+    <article class="card chart" data-chart="depth">
+      <header>
+        <h2>深度 <span class="unit">m</span></h2>
+        <div class="legend">
+          <span class="lg raw">Deep（传感器）</span>
+          <span class="lg rel">相对深度（本机换算）</span>
+        </div>
+        <div class="vnow" data-now="depth">—</div>
+        <div class="tools">
+          <button class="btn tiny" data-act="freeze">暂停</button>
+          <button class="btn tiny" data-act="reset">复位</button>
+        </div>
+      </header>
+      <div class="cwrap"><canvas></canvas></div>
+    </article>
+
+    <article class="card chart" data-chart="pressure">
+      <header>
+        <h2>压力 <span class="unit">kPa</span></h2>
+        <div class="legend"><span class="lg raw">绝压</span></div>
+        <div class="vnow" data-now="pressure">—</div>
+        <div class="tools">
+          <button class="btn tiny" data-act="freeze">暂停</button>
+          <button class="btn tiny" data-act="reset">复位</button>
+        </div>
+      </header>
+      <div class="cwrap"><canvas></canvas></div>
+    </article>
+
+    <article class="card chart" data-chart="temp">
+      <header>
+        <h2>温度 <span class="unit">°C</span></h2>
+        <div class="legend"><span class="lg raw">水温</span></div>
+        <div class="vnow" data-now="temp">—</div>
+        <div class="tools">
+          <button class="btn tiny" data-act="freeze">暂停</button>
+          <button class="btn tiny" data-act="reset">复位</button>
+        </div>
+      </header>
+      <div class="cwrap"><canvas></canvas></div>
+    </article>
+
+    <article class="card chart" data-chart="timing">
+      <header>
+        <h2>帧间隔 <span class="unit">ms</span></h2>
+        <div class="legend"><span class="lg d">Δt</span></div>
+        <div class="vnow" data-now="timing">—</div>
+        <div class="tools">
+          <button class="btn tiny" data-act="freeze">暂停</button>
+          <button class="btn tiny" data-act="reset">复位</button>
+        </div>
+      </header>
+      <div class="cwrap"><canvas></canvas></div>
+    </article>
+
+  </section>
+
+  <!-- ============================ 右：面板 ============================ -->
+  <aside class="side">
+
+    <section class="card" id="readoutCard">
+      <header><h2>实时读数</h2><span class="hint" id="stateText">等待数据</span></header>
+      <div class="bigval"><b id="bigDepth">—</b><span class="bigunit" id="bigUnit">m</span></div>
+      <div class="subval">
+        <span id="relDepth">相对深度 —</span>
+        <span id="seqVal">#—</span>
+      </div>
+      <div class="readout">
+        <div class="ro">压力 <span class="u">kPa</span><b id="pressureVal">—</b></div>
+        <div class="ro">温度 <span class="u">°C</span><b id="tempVal">—</b></div>
+        <div class="ro">帧间隔 <span class="u">ms</span><b id="dtVal">—</b></div>
+        <div class="ro">零点 <span class="u">kPa</span><b id="zeroVal">—</b></div>
+      </div>
+      <div class="lastline" id="lastLine">—</div>
+    </section>
+
+    <section class="card" id="uartCommands">
+      <header>
+        <h2>指令台</h2>
+        <label class="chk tiny" title="发送非 AT 指令前自动发 AT+CFG">
+          <input type="checkbox" id="autoCfgChk" checked> 自动进配置
+        </label>
+      </header>
+
+      <div class="cmdgrid">
+        <button class="btn small" data-cmd="ping">AT 测试</button>
+        <button class="btn small" data-cmd="cfg">进入配置</button>
+        <button class="btn small" data-cmd="exit">退出配置</button>
+        <button class="btn small" data-cmd="init" title="把当前压力记为水面零点">校准 AT+INIT</button>
+      </div>
+
+      <div class="field">
+        <label>输出周期 RRATE <span class="hint">10 ~ 60000 ms</span></label>
+        <div class="row">
+          <input type="text" id="rateInput" class="num" value="1000">
+          <button class="btn small" id="rateGet">问询</button>
+          <button class="btn small primary" id="rateSet">设置</button>
+        </div>
+      </div>
+
+      <div class="field">
+        <label>K 值滤波 KFILT <span class="hint">0 ~ 1.0，越接近 1 越稳</span></label>
+        <div class="row">
+          <input type="text" id="kfiltInput" class="num" value="0.02">
+          <button class="btn small" id="kfiltGet">问询</button>
+          <button class="btn small primary" id="kfiltSet">设置</button>
+        </div>
+      </div>
+
+      <div class="field">
+        <label>自定义指令 <span class="hint">自动补 CRLF</span></label>
+        <div class="row">
+          <input type="text" id="cmdInput" placeholder="例如 AT+RRATE?">
+          <button class="btn small" id="rawSend">发送</button>
+        </div>
+      </div>
+
+      <div class="resplog" id="respLog">还没有收到指令响应</div>
+    </section>
+
+    <section class="card">
+      <header>
+        <h2>原始数据</h2>
+        <span class="hint">ASCII 行 · tx = 下发</span>
+        <div class="tools"><button class="btn tiny" id="rawToggle">显示</button></div>
+      </header>
+      <pre class="rawlog" id="rawLog">未开启</pre>
+    </section>
+
+    <section class="card">
+      <header><h2>换算设置</h2><span class="hint" id="cfgHint">—</span></header>
+      <div class="field">
+        <label>水密度 <span class="hint">影响「相对深度」</span></label>
+        <select id="densitySel">
+          <option value="1025" selected>海水 1025 kg/m³</option>
+          <option value="1000">一般 1000 kg/m³</option>
+          <option value="997">淡水 997 kg/m³</option>
+        </select>
+      </div>
+      <div class="field">
+        <label class="chk"><input type="checkbox" id="autoZeroChk" checked>
+          以连接后第一帧为水面零点</label>
+      </div>
+      <div class="row">
+        <button class="btn small" id="zeroBtn">把当前点设为 0 m</button>
+      </div>
+      <div class="fnote">「相对深度」只在本页/ESP32 上换算，不会改写传感器。</div>
+    </section>
+
+    <section class="card">
+      <header><h2>链路统计</h2><span class="hint" id="linkText">—</span></header>
+      <div class="kv">
+        <div><span>帧率</span><b id="stRate">0 Hz</b></div>
+        <div><span>数据帧</span><b id="stFrames">0</b></div>
+        <div><span>收到行数</span><b id="stLines">0</b></div>
+        <div><span>指令响应</span><b id="stResponses">0</b></div>
+        <div><span>字段不全</span><b id="stPartial">0</b></div>
+        <div><span>无法解析</span><b id="stInvalid">0</b></div>
+        <div><span>超长行</span><b id="stOverflow">0</b></div>
+        <div><span>上一帧间隔</span><b id="stDt">—</b></div>
+        <div><span>收发字节</span><b id="stBytes">0 / 0</b></div>
+        <div><span>运行时长</span><b id="stUptime">—</b></div>
+      </div>
+      <div class="row"><button class="btn small ghost" id="resetStats">清零统计</button></div>
+    </section>
+
+    <section class="card">
+      <header><h2>录制</h2><span class="hint" id="recHint">未录制</span></header>
+      <div class="row wrap">
+        <button class="btn small" id="recBtn">开始录制</button>
+        <button class="btn small ghost" id="dlBtn" disabled>下载 CSV</button>
+      </div>
+      <div class="fnote">CSV 在浏览器里生成，不需要服务端写文件。</div>
+    </section>
+
+  </aside>
+</main>
+
+<script src="static/app.js"></script>
+</body>
+</html>

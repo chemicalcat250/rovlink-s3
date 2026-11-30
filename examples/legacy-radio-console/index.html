@@ -1,0 +1,644 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>ESP32-S3 三路电机无线控制</title>
+  <style>
+    :root {
+      font-family: "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+      color: #edf4fc;
+      color-scheme: dark;
+      background: #101722;
+      --panel: #172231;
+      --inset: #111a27;
+      --border: #304154;
+      --muted: #a7b9cd;
+      --accent: #70dfce;
+      --danger: #ffb3b7;
+      --mono: "IBM Plex Mono", Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: radial-gradient(ellipse at top left, #193743 0%, transparent 42rem);
+    }
+    main { max-width: 1200px; margin: auto; padding: clamp(24px, 5vw, 72px) clamp(16px, 4vw, 44px); }
+    h1, h2, p { margin: 0; }
+    h1 { margin-top: 8px; font-size: clamp(25px, 5vw, 40px); font-weight: 700; letter-spacing: .02em; }
+    h2 { font-size: 21px; font-weight: 700; }
+    .device { color: var(--accent); font: 600 14px var(--mono); letter-spacing: .12em; }
+    .page-header, .connection, .motor-header, .speed-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .connection, .motor {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+    }
+    .connection { margin: 26px 0 20px; padding: 16px; flex-wrap: wrap; }
+    .connection-info { display: flex; align-items: flex-start; gap: 11px; font-size: 14px; }
+    .status-dot { flex: none; width: 10px; height: 10px; margin-top: 5px; border-radius: 50%; background: #98aec4; }
+    .connection[data-phase="connected"] .status-dot { background: var(--accent); box-shadow: 0 0 10px #70dfce55; }
+    .connection[data-phase="connecting"] .status-dot, .connection[data-phase="closing"] .status-dot { background: #ffd38d; }
+    .connection[data-phase="error"] .status-dot { background: var(--danger); }
+    .connection-detail { margin-top: 4px; color: var(--muted); font-size: 13px; line-height: 1.5; }
+    .connection-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+    .motors { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18.5rem), 1fr)); gap: 16px; }
+    .motor { min-width: 0; padding: 19px; }
+    .motor[data-state="F"], .motor[data-state="R"] { border-color: #447b79; }
+    .motor[data-state="BRAKE"] { border-color: #ad616b; }
+    .motor-status {
+      padding: 5px 8px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      color: var(--muted);
+      background: var(--inset);
+      white-space: nowrap;
+      font-size: 12px;
+    }
+    .motor[data-state="F"] .motor-status, .motor[data-state="R"] .motor-status { color: var(--accent); }
+    .motor[data-state^="WAIT_"] .motor-status { color: #ffd38d; }
+    .motor[data-state="BRAKE"] .motor-status { color: var(--danger); }
+    .pins, .directions, .motor-actions { display: grid; gap: 8px; }
+    .pins, .directions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .pins { margin: 16px 0 22px; }
+    .pin {
+      border: 1px solid #2d3d50;
+      border-radius: 8px;
+      padding: 9px 11px;
+      background: var(--inset);
+      color: var(--muted);
+      font: 12px var(--mono);
+    }
+    .pin output { display: block; margin-top: 4px; color: #edf4fc; font-size: 21px; }
+    fieldset { margin: 0; padding: 0; min-width: 0; border: 0; }
+    legend, .speed-header label { margin-bottom: 7px; padding: 0; color: var(--muted); font-size: 13px; }
+    .directions label { position: relative; }
+    .directions input { position: absolute; opacity: 0; }
+    .directions span { display: block; text-align: center; }
+    button, .directions span, input[type="number"] {
+      min-height: 40px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px 10px;
+      background: #202e40;
+      color: #edf4fc;
+      font: inherit;
+      font-size: 13px;
+    }
+    button:not(:disabled), .directions input:not(:disabled) + span, input[type="range"]:not(:disabled) { cursor: pointer; }
+    button:not(:disabled):hover, .directions input:not(:disabled) + span:hover { border-color: #7b98ad; filter: brightness(1.1); }
+    button:disabled, input:disabled, .directions input:disabled + span { opacity: .55; }
+    button:focus-visible, input:focus-visible, .directions input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .directions input:checked + span { background: #203d43; border-color: #4e9992; color: var(--accent); }
+    .primary { color: #102c2b; background: var(--accent); border-color: var(--accent); font-weight: 700; }
+    .danger { color: var(--danger); background: #45242f; border-color: #985863; font-weight: 700; }
+    .all-brake { flex: none; padding-inline: 15px; }
+    .speed-header { margin-top: 18px; }
+    .speed-header label { margin: 0; }
+    input[type="number"] { width: 5.6em; min-height: 35px; padding: 6px 7px; font-family: var(--mono); }
+    input[type="range"] { display: block; width: 100%; margin: 8px 0 0; accent-color: var(--accent); }
+    .scale {
+      display: flex;
+      justify-content: space-between;
+      color: var(--muted);
+      font: 12px var(--mono);
+      margin-top: 3px;
+    }
+    .motor-actions { grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 19px; }
+    .timing { margin-top: 17px; color: var(--muted); font-size: 13px; line-height: 1.6; }
+    @media (max-width: 400px) {
+      .page-header { align-items: flex-start; }
+      .connection { margin-top: 19px; }
+      .motor { padding: 15px; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header class="page-header">
+      <div>
+        <p class="device">ESP32-S3 · 470 MHz</p>
+        <h1>三路电机无线控制</h1>
+      </div>
+      <button id="brake-all" class="danger all-brake" type="button" disabled>全部急停</button>
+    </header>
+
+    <section id="connection" class="connection" data-phase="offline" aria-label="串口连接">
+      <div class="connection-info" role="status">
+        <span class="status-dot" aria-hidden="true"></span>
+        <div>
+          <strong id="connection-status">未连接</strong>
+          <p id="connection-detail" class="connection-detail">选择电脑 1 的无线模块串口 · 9600 baud</p>
+        </div>
+      </div>
+      <div class="connection-actions">
+        <button id="connect" class="primary" type="button" disabled>连接串口</button>
+        <button id="disconnect" type="button" disabled>断开</button>
+      </div>
+    </section>
+
+    <div id="motors" class="motors"></div>
+    <p class="timing">运行中换向会停 200 ms 后自动启动。通信超时 2 s 后全部停止。</p>
+  </main>
+
+  <template id="motor-template">
+    <article class="motor">
+      <header class="motor-header">
+        <h2></h2>
+        <span class="motor-status" role="status">未连接</span>
+      </header>
+      <div class="pins" role="group" aria-label="驱动输入">
+        <div class="pin">IN1 · <span class="gpio"></span><output aria-live="off">—</output></div>
+        <div class="pin">IN2 · <span class="gpio"></span><output aria-live="off">—</output></div>
+      </div>
+      <fieldset class="motor-controls" disabled>
+        <fieldset>
+          <legend>方向</legend>
+          <div class="directions">
+            <label><input type="radio" value="F" checked><span>正转</span></label>
+            <label><input type="radio" value="R"><span>反转</span></label>
+          </div>
+        </fieldset>
+        <div class="speed-header">
+          <label>速度设定</label>
+          <input type="number" min="0" max="255" step="1" value="0" inputmode="numeric">
+        </div>
+        <input type="range" min="0" max="255" step="1" value="0">
+        <div class="scale" aria-hidden="true"><span>0</span><span>255</span></div>
+        <div class="motor-actions">
+          <button class="start primary" type="button" disabled>启动</button>
+          <button class="stop" type="button">停止</button>
+          <button class="brake danger" type="button">急停</button>
+        </div>
+      </fieldset>
+    </article>
+  </template>
+
+  <script>
+    "use strict";
+
+    const baudRate = 9600;
+    const pollIntervalMs = 500;
+    const handshakeTimeoutMs = 5000;
+    const replyTimeoutMs = 2500;
+    // Keep the radio free for replies. On the tested link STOP ALL took about 1.1 s.
+    const commandReplyMs = 1300;
+    const pingReplyMs = 650;
+    const radioTurnaroundMs = 30;
+    const controlMaxAttempts = 3;
+    const speedIntervalMs = 200;
+    const unconfirmedStopMessage = "停机未确认。请检查无线链路并重新连接。";
+    const motorPins = [[47, 21], [37, 38], [40, 41]];
+    const outputLabels = {
+      STOP: "已停止", F: "正转中", R: "反转中", BRAKE: "急停中",
+      WAIT_F: "切换至正转", WAIT_R: "切换至反转",
+    };
+    const available = window.isSecureContext && "serial" in navigator;
+    const encoder = new TextEncoder();
+    const connectionPanel = document.getElementById("connection");
+    const connectionStatus = document.getElementById("connection-status");
+    const connectionDetail = document.getElementById("connection-detail");
+    const connectButton = document.getElementById("connect");
+    const disconnectButton = document.getElementById("disconnect");
+    const brakeAllButton = document.getElementById("brake-all");
+    const motorsContainer = document.getElementById("motors");
+    const motorTemplate = document.getElementById("motor-template");
+    const connectionLabels = { offline: "未连接", connecting: "正在连接", connected: "已连接",
+      closing: "正在断开", error: "连接异常" };
+    let phase = "offline";
+    let connection = null;
+
+    const motors = motorPins.map(([in1, in2], index) => {
+      const id = index + 1;
+      const card = motorTemplate.content.firstElementChild.cloneNode(true);
+      const title = card.querySelector("h2");
+      title.id = "motor-title-" + id;
+      title.textContent = "电机 " + id;
+      card.setAttribute("aria-labelledby", title.id);
+      const pinLabels = card.querySelectorAll(".gpio");
+      pinLabels[0].textContent = "GPIO" + in1;
+      pinLabels[1].textContent = "GPIO" + in2;
+      const number = card.querySelector('input[type="number"]');
+      const range = card.querySelector('input[type="range"]');
+      const speedLabel = card.querySelector(".speed-header label");
+      number.id = "speed-" + id;
+      speedLabel.htmlFor = number.id;
+      range.setAttribute("aria-label", title.textContent + "速度滑块");
+      const motor = {
+        id, card, number, range, speed: 0, direction: "F", intent: "STOP", state: null,
+        control: null, speedTimer: 0, status: card.querySelector(".motor-status"),
+        outputs: card.querySelectorAll("output"), controls: card.querySelector(".motor-controls"),
+        start: card.querySelector(".start"), stop: card.querySelector(".stop"),
+      };
+      for (const radio of card.querySelectorAll('input[type="radio"]')) {
+        radio.name = "direction-" + id;
+        radio.addEventListener("change", () => {
+          motor.direction = radio.value;
+          if (phase === "connected" && motor.intent === "RUN") {
+            clearSpeedTimer(motor);
+            queueRun(connection, motor);
+          }
+        });
+      }
+      range.addEventListener("input", () => setSpeed(motor, range.valueAsNumber));
+      number.addEventListener("change", () => {
+        const value = number.valueAsNumber;
+        setSpeed(motor, Number.isFinite(value) ? Math.min(255, Math.max(0, Math.round(value))) : motor.speed);
+      });
+      number.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") number.blur();
+      });
+      motor.start.addEventListener("click", () => {
+        if (phase !== "connected" || motor.start.disabled) return;
+        motor.intent = "RUN";
+        queueRun(connection, motor);
+        renderMotorActions(motor);
+      });
+      motor.stop.addEventListener("click", () => stopOrBrake([motor], "STOP"));
+      card.querySelector(".brake").addEventListener("click", () => stopOrBrake([motor], "BRAKE"));
+      motorsContainer.append(card);
+      return motor;
+    });
+
+    function setConnectionState(next, detail) {
+      phase = next;
+      connectionPanel.dataset.phase = next;
+      connectionStatus.textContent = connectionLabels[next];
+      connectionDetail.textContent = detail;
+      connectButton.disabled = !available || !["offline", "error"].includes(next);
+      disconnectButton.disabled = next !== "connected";
+      brakeAllButton.disabled = next !== "connected";
+      for (const motor of motors) {
+        motor.controls.disabled = next !== "connected";
+      }
+    }
+
+    function renderMotorActions(motor) {
+      motor.start.disabled = Boolean(motor.control) || motor.speed === 0 ||
+        motor.intent !== "STOP" || motor.state !== "STOP";
+      motor.stop.disabled = Boolean(motor.control);
+      motor.stop.textContent = motor.intent === "BRAKE" || motor.state === "BRAKE" ? "解除急停" : "停止";
+      const status = motor.control
+        ? (motor.control.mode === "BRAKE" ? "等待急停确认" : "等待停机确认")
+        : (outputLabels[motor.state] ?? "未连接");
+      if (motor.status.textContent !== status) motor.status.textContent = status;
+    }
+
+    function showMotorState(motor, state, duty = 0) {
+      if (motor.state !== state) {
+        motor.state = state;
+        motor.card.dataset.state = state ?? "";
+      }
+      const [out1, out2] = {
+        F: [duty, 0], R: [0, duty], BRAKE: [255, 255], null: ["—", "—"],
+      }[state] ?? [0, 0];
+      motor.outputs[0].value = out1;
+      motor.outputs[1].value = out2;
+      renderMotorActions(motor);
+    }
+
+    function clearSpeedTimer(motor) {
+      clearTimeout(motor.speedTimer);
+      motor.speedTimer = 0;
+    }
+
+    function setSpeed(motor, value) {
+      if (!Number.isInteger(value)) return;
+      const changed = motor.speed !== value;
+      motor.speed = value;
+      motor.range.value = value;
+      motor.number.value = value;
+      renderMotorActions(motor);
+      if (!changed || phase !== "connected" || motor.intent !== "RUN") return;
+      if (value === 0) {
+        stopOrBrake([motor], "STOP");
+      } else if (!motor.speedTimer && !connection.runs.has(motor)) {
+        const link = connection;
+        motor.speedTimer = setTimeout(() => {
+          motor.speedTimer = 0;
+          if (connection === link && phase === "connected" && motor.intent === "RUN") {
+            queueRun(link, motor);
+          }
+        }, speedIntervalMs);
+      }
+    }
+
+    function stopOrBrake(targets, mode) {
+      if (phase !== "connected") return;
+      const current = targets[0].control;
+      if (current?.mode === mode && current.targets.length >= targets.length) return;
+      if (mode === "STOP" && current) return;
+      requestControl(connection, targets, mode);
+    }
+
+    function requestControl(link, targets, mode, disconnecting = false) {
+      // A delayed reply can belong to a previous stop or brake.
+      const receipt = crypto.getRandomValues(new Uint32Array(1))[0].toString(16).padStart(8, "0");
+      const target = targets.length === 1 ? targets[0].id : "ALL";
+      const control = {
+        mode, receipt, targets, disconnecting, waiting: null,
+        command: [mode, target, receipt].join(" "), attempts: 0,
+      };
+      for (const motor of targets) {
+        if (motor.control) removeControl(link, motor.control);
+        clearSpeedTimer(motor);
+        link.runs.delete(motor);
+        motor.intent = mode;
+        motor.control = control;
+        renderMotorActions(motor);
+      }
+      link.controls.set(receipt, control);
+      void writeQueued(link);
+    }
+
+    function removeControl(link, control) {
+      link.controls.delete(control.receipt);
+      for (const motor of control.targets) {
+        motor.control = null;
+        renderMotorActions(motor);
+      }
+    }
+
+    function queueRun(link, motor) {
+      link.runs.add(motor);
+      void writeQueued(link);
+    }
+
+    // Stops and brakes go ahead of unsent RUN commands. Each motor has one pending RUN.
+    function nextRequest(link) {
+      let control;
+      for (const pending of link.controls.values()) {
+        control ??= pending;
+        if (pending.mode === "BRAKE") {
+          control = pending;
+          break;
+        }
+      }
+      if (control) {
+        control.attempts += 1;
+        control.waiting = new Set(control.targets);
+        return { command: control.command, control };
+      }
+      const next = link.runs.values().next();
+      if (!next.done) {
+        const motor = next.value;
+        link.runs.delete(motor);
+        clearSpeedTimer(motor);
+        const { direction, speed } = motor;
+        return {
+          command: ["RUN", motor.id, direction, speed].join(" "),
+          run: { motor, direction, speed, reversing: false },
+        };
+      }
+      if (!link.pollCommand) return null;
+      const command = link.pollCommand;
+      link.pollCommand = null;
+      return { command };
+    }
+
+    function clearRequest(link) {
+      clearTimeout(link.inFlight?.timer);
+      link.inFlight = null;
+    }
+
+    function noteReply(link) {
+      link.lastReply = performance.now();
+      link.sendAfter = link.lastReply + radioTurnaroundMs;
+    }
+
+    function finishRequest(link) {
+      clearRequest(link);
+      noteReply(link);
+      void writeQueued(link);
+    }
+
+    async function writeQueued(link) {
+      if (link.writing || link.closing) return;
+      // A stop can take the next transmit slot while a reversal is waiting to finish.
+      if (link.inFlight && !(link.inFlight.run?.reversing && link.controls.size)) return;
+      clearTimeout(link.sendTimer);
+      const waitMs = link.sendAfter - performance.now();
+      if (waitMs > 0) {
+        link.sendTimer = setTimeout(() => void writeQueued(link), waitMs);
+        return;
+      }
+
+      clearRequest(link);
+      const request = nextRequest(link);
+      if (!request) return;
+      const { command, control } = request;
+      link.inFlight = request;
+      request.timer = setTimeout(() => {
+        clearRequest(link);
+        if (control?.attempts >= controlMaxAttempts && link.controls.has(control.receipt)) {
+          void closePort(link, "error", unconfirmedStopMessage);
+        } else if (link.writing) {
+          void closePort(link, "error", "串口写入超时，请重新连接。");
+        } else {
+          void writeQueued(link);
+        }
+      }, command === "PING" ? pingReplyMs : commandReplyMs);
+
+      link.writing = true;
+      try {
+        await link.writer.write(encoder.encode(command + "\n"));
+      } catch {
+        void closePort(link, "error", "串口写入失败，请重新连接。");
+      } finally {
+        link.writing = false;
+        if (!link.inFlight) void writeQueued(link);
+      }
+    }
+
+    function receiveLine(link, line) {
+      const state = /^STATE ([1-3]) (STOP|F|R|BRAKE|WAIT_F|WAIT_R) (\d{1,3})(?: ([0-9a-f]{8}))?$/.exec(line);
+      if (state && Number(state[3]) <= 255) {
+        const [, id, mode, dutyText, receipt] = state;
+        const motor = motors[Number(id) - 1];
+        const duty = Number(dutyText);
+        if (receipt) {
+          const control = link.inFlight?.control;
+          if (control?.receipt !== receipt || control.mode !== mode || duty !== 0 ||
+              !control.targets.includes(motor)) return;
+          if (motor.control === control) showMotorState(motor, mode, duty);
+          control.waiting.delete(motor);
+          if (!control.disconnecting && control.waiting.size === 0) {
+            if (link.controls.has(receipt)) removeControl(link, control);
+            finishRequest(link);
+          }
+        } else if (link.ready || (mode === "STOP" && duty === 0)) {
+          showMotorState(motor, mode, duty);
+          const run = link.inFlight?.run;
+          if (run?.motor === motor) {
+            if (mode === run.direction && duty === run.speed) {
+              finishRequest(link);
+            } else if (mode === "WAIT_" + run.direction && duty === 0) {
+              run.reversing = true;
+              noteReply(link);
+              void writeQueued(link);
+            }
+          }
+        }
+        return;
+      }
+
+      const stopped = /^STOPPED ([0-9a-f]{8})$/.exec(line);
+      if (stopped) {
+        const control = link.inFlight?.control;
+        if (control?.disconnecting && control.receipt === stopped[1]) {
+          removeControl(link, control);
+          void closePort(link, "offline", "三台电机已停止，串口已断开。");
+        }
+      } else if (line === "READY" && link.inFlight?.command === "HELLO" &&
+          motors.every((motor) => motor.state === "STOP")) {
+        link.ready = true;
+        link.pollCommand = null;
+        setConnectionState("connected", "ESP32-S3 已应答 · 无线模块 9600 baud");
+        finishRequest(link);
+      } else if (line === "PONG" && link.inFlight?.command === "PING") {
+        finishRequest(link);
+      } else if (line === "ERR PWM") {
+        void closePort(link, "error", "固件初始化 PWM 失败。");
+      } else if (link.ready && (line === "TIMEOUT" || line === "ERR NO_SESSION")) {
+        void closePort(link, "error", "设备通信已中断，请重新连接。");
+      } else if (link.ready && line.startsWith("ERR ") &&
+          (line !== "ERR INVALID" || link.controls.size === 0)) {
+        void closePort(link, "error", "固件拒绝了指令，请重新连接。");
+      }
+    }
+
+    async function readPort(link) {
+      const reader = link.reader;
+      const decoder = new TextDecoder();
+      let pending = "";
+      let discard = false;
+      try {
+        while (!link.closing) {
+          const { value, done } = await reader.read();
+          if (done || link.closing) break;
+          const parts = decoder.decode(value, { stream: true }).split("\n");
+          for (let index = 0; index < parts.length && !link.closing; ++index) {
+            if (!discard) {
+              pending += parts[index];
+              discard = pending.length > 64;
+            }
+            if (index === parts.length - 1) break;
+            if (!discard) receiveLine(link, pending.trim());
+            pending = "";
+            discard = false;
+          }
+        }
+      } catch {
+        // The two streams must be unlocked before closing the port.
+      } finally {
+        reader.releaseLock();
+        link.reader = null;
+        if (!link.closing) {
+          void closePort(link, "error", "串口已断开，请重新连接。");
+        }
+      }
+    }
+
+    function pollPort(link) {
+      const now = performance.now();
+      if (!link.ready && now - link.openedAt >= handshakeTimeoutMs) {
+        void closePort(link, "error", "握手超时。请检查无线模块串口、两端模块配置及 ESP32-S3 固件。");
+        return;
+      }
+      if (link.ready && link.controls.size === 0 && now - link.lastReply >= replyTimeoutMs) {
+        void closePort(link, "error", "无线应答超时，请重新连接。");
+        return;
+      }
+      link.pollCommand = link.ready ? "PING" : "HELLO";
+      void writeQueued(link);
+    }
+
+    async function connect() {
+      if (connectButton.disabled) return;
+      setConnectionState("connecting", "请选择电脑 1 的无线模块串口。");
+      let link;
+      try {
+        const port = await navigator.serial.requestPort();
+        setConnectionState("connecting", "正在打开无线模块串口，等待 ESP32-S3 应答…");
+        await port.open({ baudRate, dataBits: 8, stopBits: 1, parity: "none", flowControl: "none" });
+        link = {
+          port, reader: null, writer: null, controls: new Map(), runs: new Set(), pollCommand: null,
+          openedAt: performance.now(), lastReply: 0, ready: false, writing: false, closing: false,
+          inFlight: null, sendTimer: 0, sendAfter: 0,
+        };
+        connection = link;
+        link.writer = port.writable.getWriter();
+        link.reader = port.readable.getReader();
+        link.readTask = readPort(link);
+        link.pollTimer = setInterval(() => pollPort(link), pollIntervalMs);
+        pollPort(link);
+      } catch (error) {
+        if (link) {
+          await closePort(link, "error", "无法初始化串口，请重新连接。");
+        } else if (error.name === "NotFoundError") {
+          setConnectionState("offline", "尚未选择串口。");
+        } else {
+          setConnectionState("error", "无法打开串口。请确认端口权限，并关闭占用串口的程序。");
+        }
+      }
+    }
+
+    async function closePort(link, result, detail) {
+      if (link.closing) return;
+      link.closing = true;
+      clearInterval(link.pollTimer);
+      clearTimeout(link.sendTimer);
+      clearRequest(link);
+      if (result === "error" && link.controls.size > 0) detail = unconfirmedStopMessage;
+      for (const control of link.controls.values()) removeControl(link, control);
+      setConnectionState("closing", "正在释放串口…");
+      for (const motor of motors) {
+        clearSpeedTimer(motor);
+        motor.intent = "STOP";
+        showMotorState(motor, null);
+      }
+      await link.reader?.cancel().catch(() => {});
+      await link.readTask;
+      link.writer?.releaseLock();
+      try {
+        await link.port.close();
+      } catch {
+        // An unplugged port can already be closed.
+      }
+      connection = null;
+      setConnectionState(result, detail);
+    }
+
+    function disconnect() {
+      if (phase !== "connected") return;
+      const link = connection;
+      setConnectionState("closing", "正在将三台电机置为停止…");
+      clearInterval(link.pollTimer);
+      link.pollCommand = null;
+      requestControl(link, motors, "STOP", true);
+    }
+
+    connectButton.addEventListener("click", connect);
+    disconnectButton.addEventListener("click", disconnect);
+    brakeAllButton.addEventListener("click", () => stopOrBrake(motors, "BRAKE"));
+    if (available) {
+      navigator.serial.addEventListener("disconnect", (event) => {
+        if (connection && event.target === connection.port) {
+          void closePort(connection, "error", "串口已断开，请重新连接。");
+        }
+      });
+      setConnectionState("offline", "选择电脑 1 的无线模块串口 · 9600 baud");
+    } else {
+      setConnectionState("error", "请用桌面版 Chrome 或 Edge 通过 localhost 打开此页面。");
+    }
+  </script>
+</body>
+</html>

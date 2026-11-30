@@ -1,0 +1,1203 @@
+
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>水下机器人控制台</title>
+
+<style>
+* { box-sizing: border-box; }
+
+body {
+    margin: 0;
+    padding: 20px;
+    background: #101827;
+    color: #e5edf7;
+    font-family: "Microsoft YaHei", Arial, sans-serif;
+}
+
+.container {
+    max-width: 1100px;
+    margin: auto;
+}
+
+h1 {
+    text-align: center;
+    margin-bottom: 8px;
+}
+
+.subtitle {
+    text-align: center;
+    color: #94a3b8;
+    margin-bottom: 25px;
+}
+
+.panel {
+    background: #1e293b;
+    border: 1px solid #334155;
+    border-radius: 12px;
+    padding: 18px;
+    margin-bottom: 18px;
+}
+
+.panel h2 {
+    font-size: 18px;
+    margin-top: 0;
+    border-bottom: 1px solid #334155;
+    padding-bottom: 10px;
+}
+
+.connection,
+.quick-buttons,
+.direction-buttons,
+.motor-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    align-items: center;
+}
+
+.status {
+    padding: 7px 12px;
+    border-radius: 6px;
+    background: #475569;
+    font-size: 13px;
+}
+
+.status.connected {
+    background: #166534;
+}
+
+button {
+    border: none;
+    border-radius: 7px;
+    padding: 10px 16px;
+    color: white;
+    background: #2563eb;
+    cursor: pointer;
+    font-size: 14px;
+}
+
+button:hover {
+    filter: brightness(1.15);
+}
+
+button:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+}
+
+.green { background: #15803d; }
+.red { background: #dc2626; }
+.gray { background: #475569; }
+.orange { background: #c2410c; }
+
+.motor-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+    gap: 14px;
+}
+
+.motor-card {
+    background: #263449;
+    padding: 15px;
+    border-radius: 9px;
+}
+
+.motor-card h3 {
+    margin-top: 0;
+}
+
+.motor-card p {
+    color: #94a3b8;
+    font-size: 13px;
+}
+
+.speed-value,
+.mix-value {
+    color: #38bdf8;
+    font-weight: bold;
+    font-size: 20px;
+}
+
+input[type="range"] {
+    width: 100%;
+    margin: 12px 0;
+    accent-color: #38bdf8;
+}
+
+.direction-buttons button,
+.motor-actions button {
+    flex: 1;
+}
+
+.motor-actions {
+    margin-top: 10px;
+}
+
+.motion-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 10px;
+    max-width: 500px;
+    margin: auto;
+}
+
+.motion-grid button {
+    min-height: 48px;
+}
+
+.motion-grid button.selected {
+    outline: 3px solid #38bdf8;
+    outline-offset: 2px;
+}
+
+.mix-row {
+    margin: 18px 0;
+}
+
+.mix-row label {
+    display: flex;
+    justify-content: space-between;
+    margin-bottom: 8px;
+}
+
+.selection-info {
+    text-align: center;
+    color: #38bdf8;
+    margin: 14px 0;
+    font-weight: bold;
+}
+
+.small {
+    color: #94a3b8;
+    font-size: 12px;
+    line-height: 1.7;
+}
+
+.log {
+    background: #080f1c;
+    border: 1px solid #334155;
+    border-radius: 8px;
+    padding: 12px;
+    height: 260px;
+    overflow-y: auto;
+    font-family: Consolas, monospace;
+    font-size: 12px;
+    white-space: pre-wrap;
+    word-break: break-all;
+}
+
+.log-line {
+    margin-bottom: 5px;
+}
+
+.tx { color: #38bdf8; }
+.rx { color: #4ade80; }
+.error { color: #f87171; }
+.info { color: #94a3b8; }
+
+.command-row {
+    display: flex;
+    gap: 8px;
+    margin-top: 10px;
+}
+
+.command-row input {
+    flex: 1;
+    min-width: 0;
+    padding: 10px;
+    border-radius: 6px;
+    border: 1px solid #475569;
+    background: #0f172a;
+    color: white;
+}
+
+@media(max-width: 600px) {
+    body { padding: 10px; }
+    .motion-grid { gap: 6px; }
+    button { padding: 9px 10px; }
+}
+</style>
+</head>
+
+<body>
+<div class="container">
+
+<h1>水下机器人控制台</h1>
+<div class="subtitle">ESP32-S3 + LoRa + 三电机推进器</div>
+
+
+<!-- 一、串口连接 -->
+<div class="panel">
+    <h2>一、串口连接</h2>
+
+    <div class="connection">
+        <span id="connectionStatus" class="status">未连接</span>
+
+        <button id="connectBtn" onclick="connectSerial()">
+            连接 LoRa 串口
+        </button>
+
+        <button id="disconnectBtn"
+                class="gray"
+                onclick="disconnectSerial()"
+                disabled>
+            断开连接
+        </button>
+
+        <span class="small">9600 baud</span>
+    </div>
+
+    <p class="small">
+        请选择电脑上连接 LoRa A 的 USB 转 TTL 串口，
+        不要选择 ESP32 自身的 USB 串口。
+    </p>
+</div>
+
+
+<!-- 二、单电机控制 -->
+<div class="panel">
+    <h2>二、单电机控制</h2>
+
+    <div class="motor-grid">
+
+        <!-- M1 -->
+        <div class="motor-card">
+            <h3>M1 - 垂直推进器</h3>
+            <p>GPIO 39 / 40</p>
+
+            <label>
+                速度：
+                <span id="m1Value" class="speed-value">60</span>
+            </label>
+
+            <input type="range"
+                   id="m1Speed"
+                   min="0"
+                   max="255"
+                   value="60"
+                   oninput="updateMotorSpeed(1)">
+
+            <div class="direction-buttons">
+                <button class="green"
+                        onclick="setMotorDirection(1,'F')">
+                    顺时针
+                </button>
+
+                <button class="orange"
+                        onclick="setMotorDirection(1,'R')">
+                    逆时针
+                </button>
+            </div>
+
+            <div class="motor-actions">
+                <button class="green" onclick="motorStart(1)">ON</button>
+                <button class="red" onclick="motorStop(1)">OFF</button>
+            </div>
+        </div>
+
+
+        <!-- M2 -->
+        <div class="motor-card">
+            <h3>M2 - 左侧水平推进器</h3>
+            <p>GPIO 41 / 42</p>
+
+            <label>
+                速度：
+                <span id="m2Value" class="speed-value">60</span>
+            </label>
+
+            <input type="range"
+                   id="m2Speed"
+                   min="0"
+                   max="255"
+                   value="60"
+                   oninput="updateMotorSpeed(2)">
+
+            <div class="direction-buttons">
+                <button class="green"
+                        onclick="setMotorDirection(2,'F')">
+                    顺时针
+                </button>
+
+                <button class="orange"
+                        onclick="setMotorDirection(2,'R')">
+                    逆时针
+                </button>
+            </div>
+
+            <div class="motor-actions">
+                <button class="green" onclick="motorStart(2)">ON</button>
+                <button class="red" onclick="motorStop(2)">OFF</button>
+            </div>
+        </div>
+
+
+        <!-- M3 -->
+        <div class="motor-card">
+            <h3>M3 - 右侧水平推进器</h3>
+            <p>GPIO 16 / 15</p>
+
+            <label>
+                速度：
+                <span id="m3Value" class="speed-value">60</span>
+            </label>
+
+            <input type="range"
+                   id="m3Speed"
+                   min="0"
+                   max="255"
+                   value="60"
+                   oninput="updateMotorSpeed(3)">
+
+            <div class="direction-buttons">
+                <button class="green"
+                        onclick="setMotorDirection(3,'F')">
+                    顺时针
+                </button>
+
+                <button class="orange"
+                        onclick="setMotorDirection(3,'R')">
+                    逆时针
+                </button>
+            </div>
+
+            <div class="motor-actions">
+                <button class="green" onclick="motorStart(3)">ON</button>
+                <button class="red" onclick="motorStop(3)">OFF</button>
+            </div>
+        </div>
+
+    </div>
+
+    <p class="small">
+        速度滑块实时发送 SPD 指令；方向按钮只发送 DIR 指令；
+        ON 和 OFF 分别控制电机启停。
+    </p>
+</div>
+
+
+<!-- 三、运动控制 -->
+<div class="panel">
+    <h2>三、机器人运动控制</h2>
+
+    <div class="motion-grid">
+        <div></div>
+        <button class="green" onclick="selectMotion('FWD')">前进</button>
+        <div></div>
+
+        <button class="orange" onclick="selectMotion('LEFT')">左转</button>
+        <button class="red" onclick="selectMotion('STOP')">停止</button>
+        <button class="orange" onclick="selectMotion('RIGHT')">右转</button>
+
+        <div></div>
+        <button class="green" onclick="selectMotion('BACK')">后退</button>
+        <div></div>
+    </div>
+
+    <div class="quick-buttons" style="margin-top:14px">
+        <button class="green" onclick="selectMotion('UP')">上升</button>
+        <button class="orange" onclick="selectMotion('DOWN')">下降</button>
+    </div>
+
+    <div class="selection-info">
+        当前选择：
+        <span id="selectedMotion">未选择</span>
+    </div>
+
+    <div class="mix-row">
+        <label>
+            <span>运动速度</span>
+            <span id="motionSpeedValue" class="mix-value">80</span>
+        </label>
+
+        <input type="range"
+               id="motionSpeed"
+               min="0"
+               max="255"
+               value="80"
+               oninput="updateMotionSpeed()">
+    </div>
+
+    <div class="quick-buttons">
+        <button class="green" onclick="motionStart()">ON / 启动运动</button>
+        <button class="red" onclick="motionStop()">OFF / 停止全部</button>
+    </div>
+
+    <p class="small">
+        先选择运动方向，再点击 ON。
+        运动过程中拖动速度滑块，会立即更新运动速度。
+        OFF 停止全部电机。
+    </p>
+</div>
+
+
+<!-- 四、混合控制 -->
+<div class="panel">
+    <h2>四、前进与转向混合控制</h2>
+
+    <div class="mix-row">
+        <label>
+            <span>前进 / 后退速度</span>
+            <span id="forwardValue" class="mix-value">0</span>
+        </label>
+
+        <input type="range"
+               id="forwardSpeed"
+               min="-255"
+               max="255"
+               value="0"
+               oninput="updateMixLabels()">
+    </div>
+
+    <div class="mix-row">
+        <label>
+            <span>转向速度</span>
+            <span id="yawValue" class="mix-value">0</span>
+        </label>
+
+        <input type="range"
+               id="yawSpeed"
+               min="-255"
+               max="255"
+               value="0"
+               oninput="updateMixLabels()">
+    </div>
+
+    <div class="quick-buttons">
+        <button class="green" onclick="mixStart()">ON / 启动混合控制</button>
+        <button class="red" onclick="motionStop()">OFF / 停止全部</button>
+    </div>
+
+    <p class="small">
+        前进速度正值为前进，负值为后退。<br>
+        转向速度正值：左侧减速、右侧加速。<br>
+        转向速度负值：左侧加速、右侧减速。<br>
+        混合控制运行时，拖动任意一个滑块都会实时更新。
+    </p>
+</div>
+
+
+<!-- 五、转向灵敏度 -->
+<div class="panel">
+    <h2>五、转向灵敏度</h2>
+
+    <label>
+        转向增益：
+        <span id="gainValue" class="mix-value">100</span>
+    </label>
+
+    <input type="range"
+           id="turnGain"
+           min="0"
+           max="200"
+           value="100"
+           oninput="updateGainLabel()">
+
+    <button onclick="sendGain()">设置转向灵敏度</button>
+
+    <p class="small">
+        100 表示 1 倍；50 表示 0.5 倍；150 表示 1.5 倍。
+    </p>
+</div>
+
+
+<!-- 六、安全控制 -->
+<div class="panel">
+    <h2>六、安全控制</h2>
+
+    <div class="quick-buttons">
+        <button class="red" onclick="emergencyStop()">急停 ESTOP</button>
+        <button class="green" onclick="resetEmergencyStop()">解除急停 RESET</button>
+        <button class="gray" onclick="motionStop()">停止全部运动</button>
+    </div>
+</div>
+
+
+<!-- 七、设备状态 -->
+<div class="panel">
+    <h2>七、设备状态</h2>
+
+    <div class="quick-buttons">
+        <button onclick="sendCommand('HELLO')">HELLO</button>
+        <button onclick="sendCommand('PING')">PING</button>
+        <button onclick="sendCommand('STATUS')">查询 STATUS</button>
+    </div>
+</div>
+
+
+<!-- 八、自定义指令 -->
+<div class="panel">
+    <h2>八、自定义串口指令</h2>
+
+    <div class="command-row">
+        <input id="customCommand"
+               placeholder="例如：MOVE,MIX,100,30">
+
+        <button onclick="sendCustomCommand()">发送</button>
+    </div>
+</div>
+
+
+<!-- 九、日志 -->
+<div class="panel">
+    <h2>九、串口通信日志</h2>
+
+    <div class="quick-buttons" style="margin-bottom:10px">
+        <button class="gray" onclick="clearLog()">清空日志</button>
+    </div>
+
+    <div id="log" class="log"></div>
+</div>
+
+</div>
+
+
+<script>
+
+// =====================================================
+// 1. 全局状态
+// =====================================================
+
+let port = null;
+let reader = null;
+let keepReading = false;
+
+let sendQueue = Promise.resolve();
+
+// 单电机方向，仅用于记录页面当前选择
+const motorDirections = {
+    1: "F",
+    2: "F",
+    3: "F"
+};
+
+// 当前运动方向
+let selectedMotion = null;
+
+// 当前控制模式：none / motion / mix
+let controlMode = "none";
+
+// 是否正在执行运动控制
+let motionRunning = false;
+
+// 是否正在执行混合控制
+let mixRunning = false;
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+
+// =====================================================
+// 2. 滑块发送节流器
+// =====================================================
+
+// 每个滑块独立节流。
+// 最多每 50ms 发送一次。
+// 如果 50ms 内产生多次变化，只保留最新值。
+
+const throttleStates = {};
+
+function throttleSend(key, command) {
+    let state = throttleStates[key];
+
+    if (!state) {
+        state = {
+            lastSendTime: 0,
+            timer: null,
+            pendingCommand: null
+        };
+
+        throttleStates[key] = state;
+    }
+
+    state.pendingCommand = command;
+
+    const now = Date.now();
+    const elapsed = now - state.lastSendTime;
+
+    // 没有等待任务，并且已经达到发送间隔
+    if (state.timer === null && elapsed >= 50) {
+        const cmd = state.pendingCommand;
+
+        state.pendingCommand = null;
+        state.lastSendTime = Date.now();
+
+        sendCommand(cmd);
+        return;
+    }
+
+    // 已有定时任务，不重复创建
+    if (state.timer !== null) {
+        return;
+    }
+
+    // 等待剩余时间，然后发送最新值
+    const waitTime = Math.max(0, 50 - elapsed);
+
+    state.timer = setTimeout(() => {
+        state.timer = null;
+
+        if (state.pendingCommand !== null) {
+            const cmd = state.pendingCommand;
+
+            state.pendingCommand = null;
+            state.lastSendTime = Date.now();
+
+            sendCommand(cmd);
+        }
+    }, waitTime);
+}
+
+
+// 清除所有等待中的滑块命令
+function clearThrottleTasks() {
+    for (const key in throttleStates) {
+        const state = throttleStates[key];
+
+        if (state.timer !== null) {
+            clearTimeout(state.timer);
+        }
+
+        state.timer = null;
+        state.pendingCommand = null;
+    }
+}
+
+
+// =====================================================
+// 3. 日志
+// =====================================================
+
+function log(message, type = "info") {
+    const box = document.getElementById("log");
+    const line = document.createElement("div");
+
+    line.className = "log-line " + type;
+
+    const time = new Date().toLocaleTimeString();
+
+    line.textContent = `[${time}] ${message}`;
+
+    box.appendChild(line);
+    box.scrollTop = box.scrollHeight;
+}
+
+function clearLog() {
+    document.getElementById("log").innerHTML = "";
+}
+
+
+// =====================================================
+// 4. 串口连接状态
+// =====================================================
+
+function updateConnectionStatus(connected) {
+    const status = document.getElementById("connectionStatus");
+
+    status.textContent = connected ? "已连接" : "未连接";
+
+    status.className = connected
+        ? "status connected"
+        : "status";
+
+    document.getElementById("connectBtn").disabled = connected;
+    document.getElementById("disconnectBtn").disabled = !connected;
+}
+
+
+// =====================================================
+// 5. 连接串口
+// =====================================================
+
+async function connectSerial() {
+    if (!("serial" in navigator)) {
+        alert("当前浏览器不支持 Web Serial API，请使用最新版 Edge 或 Chrome。");
+        return;
+    }
+
+    try {
+        port = await navigator.serial.requestPort();
+
+        await port.open({
+            baudRate: 9600,
+            dataBits: 8,
+            stopBits: 1,
+            parity: "none",
+            flowControl: "none"
+        });
+
+        keepReading = true;
+
+        updateConnectionStatus(true);
+
+        log("串口连接成功，9600 baud");
+
+        readLoop();
+
+    } catch (error) {
+        log("连接失败：" + error.message, "error");
+        updateConnectionStatus(false);
+    }
+}
+
+
+// =====================================================
+// 6. 接收串口数据
+// =====================================================
+
+async function readLoop() {
+    let receiveBuffer = "";
+
+    while (port && port.readable && keepReading) {
+        try {
+            reader = port.readable.getReader();
+
+            while (keepReading) {
+                const { value, done } = await reader.read();
+
+                if (done) {
+                    break;
+                }
+
+                if (value) {
+                    receiveBuffer += decoder.decode(value, {
+                        stream: true
+                    });
+
+                    let index;
+
+                    while ((index = receiveBuffer.indexOf("\n")) !== -1) {
+                        let message = receiveBuffer.slice(0, index);
+
+                        receiveBuffer = receiveBuffer.slice(index + 1);
+
+                        message = message.replace(/\r/g, "").trim();
+
+                        if (message) {
+                            log("[RX] " + message, "rx");
+                        }
+                    }
+                }
+            }
+
+        } catch (error) {
+            if (keepReading) {
+                log("接收错误：" + error.message, "error");
+            }
+
+        } finally {
+            if (reader) {
+                reader.releaseLock();
+                reader = null;
+            }
+        }
+    }
+}
+
+
+// =====================================================
+// 7. 断开串口
+// =====================================================
+
+async function disconnectSerial() {
+    keepReading = false;
+
+    clearThrottleTasks();
+
+    try {
+        if (reader) {
+            await reader.cancel();
+        }
+    } catch (error) {}
+
+    try {
+        if (port) {
+            await port.close();
+        }
+
+        log("串口已断开");
+
+    } catch (error) {
+        log("断开串口时发生错误：" + error.message, "error");
+
+    } finally {
+        port = null;
+        reader = null;
+
+        updateConnectionStatus(false);
+    }
+}
+
+
+// =====================================================
+// 8. 发送串口指令
+// =====================================================
+
+function sendCommand(command) {
+    if (!port || !port.writable) {
+        log("发送失败：请先连接串口", "error");
+        return Promise.resolve();
+    }
+
+    sendQueue = sendQueue.then(async () => {
+        if (!port || !port.writable) {
+            throw new Error("串口未连接");
+        }
+
+        const writer = port.writable.getWriter();
+
+        try {
+            await writer.write(encoder.encode(command + "\n"));
+
+            log("[TX] " + command, "tx");
+
+        } finally {
+            writer.releaseLock();
+        }
+
+    }).catch(error => {
+        log("发送错误：" + error.message, "error");
+    });
+
+    return sendQueue;
+}
+
+
+// =====================================================
+// 9. 单电机速度实时控制
+// =====================================================
+
+function updateMotorSpeed(number) {
+    const slider = document.getElementById("m" + number + "Speed");
+
+    const speed = slider.value;
+
+    document.getElementById("m" + number + "Value").textContent = speed;
+
+    // 实时发送，50ms 节流
+    throttleSend(
+        "motor" + number,
+        `M${number},SPD,${speed}`
+    );
+}
+
+
+// =====================================================
+// 10. 单电机方向控制
+// =====================================================
+
+function setMotorDirection(number, direction) {
+    motorDirections[number] = direction;
+
+    sendCommand(`M${number},DIR,${direction}`);
+}
+
+
+// =====================================================
+// 11. 单电机 ON / OFF
+// =====================================================
+
+async function motorStart(number) {
+    const speed = document.getElementById(
+        "m" + number + "Speed"
+    ).value;
+
+    if (Number(speed) === 0) {
+        log(`M${number} 速度为 0，不能启动`, "error");
+        return;
+    }
+
+    // 先发送当前速度，再启动
+    await sendCommand(`M${number},SPD,${speed}`);
+
+    await sendCommand(`M${number},ON`);
+}
+
+function motorStop(number) {
+    sendCommand(`M${number},OFF`);
+}
+
+
+// =====================================================
+// 12. 运动方向选择
+// =====================================================
+
+function selectMotion(action) {
+    if (action === "STOP") {
+        motionStop();
+        return;
+    }
+
+    selectedMotion = action;
+
+    const names = {
+        FWD: "前进",
+        BACK: "后退",
+        LEFT: "左转",
+        RIGHT: "右转",
+        UP: "上升",
+        DOWN: "下降"
+    };
+
+    document.getElementById("selectedMotion").textContent =
+        names[action];
+
+    updateMotionSelection();
+}
+
+
+// =====================================================
+// 13. 更新运动方向按钮样式
+// =====================================================
+
+function updateMotionSelection() {
+    const buttons = document.querySelectorAll(".motion-grid button");
+
+    buttons.forEach(button => {
+        button.classList.remove("selected");
+    });
+
+    const mapping = {
+        FWD: "前进",
+        BACK: "后退",
+        LEFT: "左转",
+        RIGHT: "右转"
+    };
+
+    buttons.forEach(button => {
+        if (mapping[selectedMotion] === button.textContent) {
+            button.classList.add("selected");
+        }
+    });
+}
+
+
+// =====================================================
+// 14. 运动速度实时控制
+// =====================================================
+
+function updateMotionSpeed() {
+    const speed = Number(
+        document.getElementById("motionSpeed").value
+    );
+
+    document.getElementById("motionSpeedValue").textContent = speed;
+
+    // 只有运动控制已经启动，才发送新运动速度
+    if (motionRunning && controlMode === "motion") {
+        throttleSend(
+            "motionSpeed",
+            buildMotionCommand()
+        );
+    }
+}
+
+
+// =====================================================
+// 15. 生成当前运动命令
+// =====================================================
+
+function buildMotionCommand() {
+    const speed = Number(
+        document.getElementById("motionSpeed").value
+    );
+
+    if (!selectedMotion) {
+        return null;
+    }
+
+    if (selectedMotion === "LEFT" ||
+        selectedMotion === "RIGHT") {
+
+        return `MOVE,${selectedMotion},${speed},${speed}`;
+    }
+
+    return `MOVE,${selectedMotion},${speed}`;
+}
+
+
+// =====================================================
+// 16. 运动控制 ON
+// =====================================================
+
+function motionStart() {
+    if (!selectedMotion) {
+        log("请先选择运动方向", "error");
+        return;
+    }
+
+    const speed = Number(
+        document.getElementById("motionSpeed").value
+    );
+
+    if (speed === 0) {
+        log("运动速度为 0，不能启动", "error");
+        return;
+    }
+
+    // 退出混合控制状态
+    mixRunning = false;
+
+    controlMode = "motion";
+    motionRunning = true;
+
+    const command = buildMotionCommand();
+
+    if (command) {
+        sendCommand(command);
+    }
+}
+
+
+// =====================================================
+// 17. 混合控制滑块实时更新
+// =====================================================
+
+function updateMixLabels() {
+    const forward = document.getElementById("forwardSpeed").value;
+    const yaw = document.getElementById("yawSpeed").value;
+
+    document.getElementById("forwardValue").textContent = forward;
+    document.getElementById("yawValue").textContent = yaw;
+
+    // 混合控制运行中，实时更新
+    if (mixRunning && controlMode === "mix") {
+        throttleSend(
+            "mixSpeed",
+            buildMixCommand()
+        );
+    }
+}
+
+
+// =====================================================
+// 18. 生成混合控制命令
+// =====================================================
+
+function buildMixCommand() {
+    const forward = document.getElementById("forwardSpeed").value;
+    const yaw = document.getElementById("yawSpeed").value;
+
+    return `MOVE,MIX,${forward},${yaw}`;
+}
+
+
+// =====================================================
+// 19. 混合控制 ON
+// =====================================================
+
+function mixStart() {
+    const forward = Number(
+        document.getElementById("forwardSpeed").value
+    );
+
+    const yaw = Number(
+        document.getElementById("yawSpeed").value
+    );
+
+    if (forward === 0 && yaw === 0) {
+        log("前进速度和转向速度均为 0，不能启动", "error");
+        return;
+    }
+
+    // 退出普通运动控制状态
+    motionRunning = false;
+
+    controlMode = "mix";
+    mixRunning = true;
+
+    sendCommand(buildMixCommand());
+}
+
+
+// =====================================================
+// 20. OFF：停止全部运动
+// =====================================================
+
+function motionStop() {
+    motionRunning = false;
+    mixRunning = false;
+
+    controlMode = "none";
+
+    // 取消尚未发送的旧速度命令
+    clearThrottleTasks();
+
+    sendCommand("MOVE,STOP");
+}
+
+
+// =====================================================
+// 21. 转向增益
+// =====================================================
+
+function updateGainLabel() {
+    document.getElementById("gainValue").textContent =
+        document.getElementById("turnGain").value;
+}
+
+function sendGain() {
+    const gain = document.getElementById("turnGain").value;
+
+    sendCommand(`MIXCFG,${gain}`);
+}
+
+
+// =====================================================
+// 22. 急停与解除急停
+// =====================================================
+
+function emergencyStop() {
+    motionRunning = false;
+    mixRunning = false;
+    controlMode = "none";
+
+    clearThrottleTasks();
+
+    sendCommand("ESTOP");
+}
+
+function resetEmergencyStop() {
+    sendCommand("RESET");
+}
+
+
+// =====================================================
+// 23. 自定义命令
+// =====================================================
+
+function sendCustomCommand() {
+    const input = document.getElementById("customCommand");
+    const command = input.value.trim();
+
+    if (!command) return;
+
+    sendCommand(command);
+
+    input.value = "";
+}
+
+document.getElementById("customCommand")
+    .addEventListener("keydown", event => {
+        if (event.key === "Enter") {
+            sendCustomCommand();
+        }
+    });
+
+
+// =====================================================
+// 24. 页面初始化
+// =====================================================
+
+updateConnectionStatus(false);
+updateMotionSelection();
+
+log("控制页面已加载");
+log("等待连接 LoRa USB 转 TTL");
+
+</script>
+</body>
+</html>

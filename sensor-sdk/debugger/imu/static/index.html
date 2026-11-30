@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IMU 实时调试台</title>
+<link rel="stylesheet" href="static/style.css">
+</head>
+<body>
+<nav aria-label="Sensors" style="display:flex;gap:1.25rem;padding:.65rem 1rem;border-bottom:1px solid #61707e"><a style="color:inherit" href="/imu/">Yabo IMU</a><a style="color:inherit" href="/depth/">&#27700;&#28145;</a><a style="color:inherit" href="/ultrasonic/">&#36229;&#22768;&#27874;</a></nav>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="logo"></span>
+    <div>
+      <h1>IMU 实时调试台</h1>
+      <p>九轴 · 串口 0x7E 0x23 协议 · 原始数据 / 角速度 / 角加速度</p>
+    </div>
+  </div>
+
+  <div class="connect">
+    <select id="portSel" title="串口"></select>
+    <select id="baudSel" title="波特率">
+      <option value="115200" selected>115200</option>
+      <option value="9600">9600</option>
+      <option value="460800">460800</option>
+      <option value="921600">921600</option>
+      <option value="230400">230400</option>
+    </select>
+    <label class="chk"><input type="checkbox" id="simChk"> 模拟</label>
+    <button id="connectBtn" class="btn primary">连接</button>
+    <button id="refreshPorts" class="btn ghost" title="刷新串口列表">↻</button>
+  </div>
+
+  <div class="pills">
+    <span class="pill" id="pillLink"><i class="dot"></i><b>未连接</b></span>
+    <span class="pill" id="pillRate">0.0 Hz</span>
+    <span class="pill" id="pillErr" title="校验错误 / 长度错误">错 0 / 0</span>
+    <span class="pill" id="pillAlpha" title="角加速度有效比例">α 有效 —</span>
+  </div>
+
+  <div class="globaltools">
+    <select id="windowSel" title="时间窗">
+      <option value="5">5 s</option>
+      <option value="10" selected>10 s</option>
+      <option value="20">20 s</option>
+      <option value="60">60 s</option>
+    </select>
+    <button id="pauseAll" class="btn ghost">暂停</button>
+    <button id="clearAll" class="btn ghost">清空</button>
+  </div>
+</header>
+
+<div id="banner" class="banner hidden"></div>
+
+<main class="layout">
+
+  <!-- ============================ 左：曲线 ============================ -->
+  <section class="charts" id="charts">
+
+    <article class="card chart" data-chart="accel">
+      <header>
+        <h2>加速度 <span class="unit">g</span></h2>
+        <div class="legend">
+          <span class="lg x">X</span><span class="lg y">Y</span><span class="lg z">Z</span>
+        </div>
+        <div class="vnow" data-now="accel">—</div>
+        <div class="tools">
+          <button class="btn tiny" data-act="freeze">暂停</button>
+          <button class="btn tiny" data-act="reset">复位</button>
+        </div>
+      </header>
+      <div class="cwrap"><canvas></canvas></div>
+    </article>
+
+    <article class="card chart" data-chart="gyro">
+      <header>
+        <h2>角速度 <span class="unit">°/s</span></h2>
+        <div class="legend">
+          <span class="lg x">X</span><span class="lg y">Y</span><span class="lg z">Z</span>
+        </div>
+        <div class="vnow" data-now="gyro">—</div>
+        <div class="tools">
+          <button class="btn tiny" data-act="freeze">暂停</button>
+          <button class="btn tiny" data-act="reset">复位</button>
+        </div>
+      </header>
+      <div class="cwrap"><canvas></canvas></div>
+    </article>
+
+    <article class="card chart" data-chart="alpha">
+      <header>
+        <h2>角加速度 <span class="unit">°/s²</span></h2>
+        <div class="legend">
+          <span class="lg x">X</span><span class="lg y">Y</span><span class="lg z">Z</span>
+        </div>
+        <div class="vnow" data-now="alpha">—</div>
+        <div class="tools">
+          <button class="btn tiny" data-act="freeze">暂停</button>
+          <button class="btn tiny" data-act="reset">复位</button>
+        </div>
+      </header>
+      <div class="cwrap"><canvas></canvas></div>
+    </article>
+
+    <article class="card chart" data-chart="euler">
+      <header>
+        <h2>欧拉角 <span class="unit">°</span></h2>
+        <div class="legend">
+          <span class="lg roll">Roll</span><span class="lg pitch">Pitch</span><span class="lg yaw">Yaw</span>
+        </div>
+        <div class="vnow" data-now="euler">—</div>
+        <div class="tools">
+          <button class="btn tiny" data-act="freeze">暂停</button>
+          <button class="btn tiny" data-act="reset">复位</button>
+        </div>
+      </header>
+      <div class="cwrap"><canvas></canvas></div>
+    </article>
+
+  </section>
+
+  <!-- ============================ 右：面板 ============================ -->
+  <aside class="side">
+
+    <section class="card">
+      <header><h2>姿态</h2><span class="hint" id="attHint">—</span></header>
+      <div class="attwrap"><canvas id="attCanvas"></canvas></div>
+    </section>
+
+    <section class="card">
+      <header><h2>实时数值</h2><span class="hint" id="verText">固件 —</span></header>
+      <div class="readout">
+        <div class="ro">加速度 <span class="u">g</span>
+          <b data-cell="accel">—</b></div>
+        <div class="ro">角速度 <span class="u">°/s</span>
+          <b data-cell="gyroDeg">—</b></div>
+        <div class="ro">ω <span class="u">rad/s</span>
+          <b data-cell="omega">—</b></div>
+        <div class="ro">α <span class="u">rad/s²</span>
+          <b data-cell="alphaRaw">—</b></div>
+        <div class="ro">欧拉角 <span class="u">°</span>
+          <b data-cell="eulerDeg">—</b></div>
+        <div class="ro">四元数 <span class="u">w x y z</span>
+          <b data-cell="quat">—</b></div>
+        <div class="ro">原始 acc <span class="u">LSB</span>
+          <b data-cell="lsbA">—</b></div>
+        <div class="ro">原始 gyro <span class="u">LSB</span>
+          <b data-cell="lsbG">—</b></div>
+        <div class="ro">气压 <span class="u">m / ℃ / Pa</span>
+          <b data-cell="baro">—</b></div>
+      </div>
+    </section>
+
+    <section class="card">
+      <header><h2>处理参数</h2><span class="hint">实时生效</span></header>
+      <div class="field">
+        <label>静止死区 <output id="dbOut">0.000</output> rad/s</label>
+        <input type="range" id="dbRange" min="0" max="0.1" step="0.002" value="0">
+      </div>
+      <div class="field">
+        <label>α 低通 <output id="lpfOut">关</output></label>
+        <input type="range" id="lpfRange" min="0" max="30" step="1" value="0">
+      </div>
+      <div class="field">
+        <label>零偏 <output id="biasOut">0, 0, 0</output> rad/s</label>
+        <div class="row">
+          <button class="btn small" id="biasBtn">静止校准零偏</button>
+          <button class="btn small ghost" id="biasClr">清除</button>
+        </div>
+        <div class="progress"><i id="biasBar"></i></div>
+      </div>
+    </section>
+
+    <section class="card">
+      <header><h2>下发指令</h2><span class="hint">0x60 / 0x80 / 0x70…</span></header>
+      <div class="row">
+        <label class="inline">输出频率</label>
+        <select id="rateSel">
+          <option>10</option><option>20</option><option>25</option><option>50</option>
+          <option selected>100</option>
+        </select>
+        <button class="btn small" data-cmd="set_rate">设置</button>
+      </div>
+      <div class="row">
+        <label class="inline">算法类型</label>
+        <select id="algoSel"><option value="6">六轴</option><option value="9" selected>九轴</option></select>
+        <button class="btn small" data-cmd="set_algo">设置</button>
+      </div>
+      <div class="row wrap">
+        <button class="btn small" data-cmd="query_version">查询版本</button>
+        <button class="btn small" data-cmd="calib_imu">校准 IMU</button>
+        <button class="btn small" data-cmd="calib_mag">校准磁力计</button>
+        <button class="btn small" data-cmd="reset_user">重置用户数据</button>
+      </div>
+      <div class="row">
+        <input type="text" id="rawHex" placeholder="自定义帧，如 7E 23 07 80 01 00 29">
+        <button class="btn small" data-cmd="raw">发送</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <header><h2>链路统计</h2><span class="hint" id="linkText">—</span></header>
+      <div class="kv">
+        <div><span>帧率</span><b id="stRate">0 Hz</b></div>
+        <div><span>总帧数</span><b id="stFrames">0</b></div>
+        <div><span>0x04 原始</span><b id="stRaw">0</b></div>
+        <div><span>0x26 欧拉</span><b id="stEuler">0</b></div>
+        <div><span>0x16 四元数</span><b id="stQuat">0</b></div>
+        <div><span>0x32 气压</span><b id="stBaro">0</b></div>
+        <div><span>校验错</span><b id="stChk">0</b></div>
+        <div><span>长度错</span><b id="stLen">0</b></div>
+        <div><span>解码错</span><b id="stDec">0</b></div>
+        <div><span>收到字节</span><b id="stBytes">0</b></div>
+        <div><span>上一帧间隔</span><b id="stDt">—</b></div>
+      </div>
+      <div class="row"><button class="btn small ghost" id="resetStats">清零统计</button></div>
+    </section>
+
+    <section class="card">
+      <header>
+        <h2>原始帧</h2>
+        <span class="hint">tx = 下发</span>
+        <div class="tools"><button class="btn tiny" id="rawToggle">显示</button></div>
+      </header>
+      <pre class="rawlog" id="rawLog">未开启</pre>
+    </section>
+
+    <section class="card">
+      <header><h2>录制</h2><span class="hint" id="recHint">未录制</span></header>
+      <div class="row wrap">
+        <button class="btn small" id="recBtn">开始录制</button>
+        <button class="btn small ghost" id="dlBtn" disabled>下载 CSV</button>
+      </div>
+    </section>
+
+  </aside>
+</main>
+
+<script src="static/app.js"></script>
+</body>
+</html>
