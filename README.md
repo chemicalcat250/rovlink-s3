@@ -10,7 +10,7 @@ ROVLink S3 是一套基于 ESP32-S3-N16R8 的水下机器人控制固件与网�
 node rov_web_tests/serve.mjs
 ```
 
-用桌面 Chrome 或 Edge 打开 <http://127.0.0.1:8765/>，点击 **进入模拟**。在「通信」页点击 **握手**，串口记录应显示 `ACK,HELLO`。接着点击 **运行测试** 检查两条链路的控制权切换，再到「综合遥测」开启 **连续读取**，查看姿态、深度和距离。模拟模式可在没有主板的电脑上运行。[调试台说明](rov_web_tests/README.md)
+用桌面 Chrome 或 Edge 打开 <http://127.0.0.1:8765/>，点击 **进入模拟**。总览会显示传感器和推进器状态。打开「水下视图」可查看三维姿态并设置软件零点。在「通信管理」点击 **握手**，打开「原始串口」可看到 `ACK,HELLO`。点击 **运行测试** 可检查两条链路的控制权切换。[调试台说明](rov_web_tests/README.md)
 
 ## 连接 ESP32-S3 主板
 
@@ -22,7 +22,7 @@ node rov_web_tests/serve.mjs
    ```
 
 3. 用原生 USB 接入主板。执行 `pio device list` 查到串口后，运行 `pio run -d rov_firmware -t upload --upload-port PORT`，将 `PORT` 替换为实际端口。
-4. 在网页「通信」页为 RS485 或 LoRa 选择串口，发送 `HELLO` 和 `STATUS`。主固件使用 M1（左）、M2（垂直）、M4（右），M3 为备用。确认上电后各推进器均为 `OFF` 再做方向测试。
+4. 在「总览」为 RS485 或 LoRa 选择串口，在「通信管理」发送 `HELLO` 和 `STATUS`。主固件使用 M1（左）、M2（垂直）、M4（右），M3 为备用。确认上电后各推进器均为 `OFF` 再做方向测试。
 
 **通信中断后，主板保持最后的推进器输出。** 主动断开前发送 `MOVE,STOP`，等待 `OK,MOTION,STOP`。任一链路都可以发送 `ESTOP` 停车并锁定驱动。[控制权与急停协议](rov_firmware/PROTOCOL.md#系统与控制权)
 
@@ -32,7 +32,7 @@ node rov_web_tests/serve.mjs
 | --- | --- |
 | [集成固件](rov_firmware/README.md) | PlatformIO 工程、板卡接线、LoRa 配置和实机联调步骤 |
 | [串口协议](rov_firmware/PROTOCOL.md) | 推进器命令、双链路仲裁、传感器单位、二进制遥测帧与 CRC |
-| [网页调试台](rov_web_tests/README.md) | 通信、推进器、综合遥测、IMU、深度和超声六个页面 |
+| [网页调试台](rov_web_tests/README.md) | 总览操作台、三维水下姿态、历史曲线、CSV 导出和串口联调 |
 | [传感器 SDK](sensor-sdk/README.md) | 便携 C 驱动、ESP32 桥接固件和 Python 调试器 |
 | [台架示例](examples/README.md) | 独立电机台架、压力探头和超声探头测试，各示例附对应的接线与入口 |
 

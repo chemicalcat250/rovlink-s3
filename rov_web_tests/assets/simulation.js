@@ -291,14 +291,22 @@
       this.board = board;
       this.link = link;
       this.timers = new Set();
+      this.encoder = new TextEncoder();
+      this.replies = new globalThis.ROVTransport.ReplyFramer(
+        (line) => this.onLine(line),
+        (packet) => this.onPacket(packet),
+        (notice) => this.onNotice(notice),
+      );
     }
 
     send(command) {
+      this.onBytes("TX", this.encoder.encode(command + "\n"));
       const response = this.board.reply(this.link, command);
       const timer = setTimeout(() => {
         this.timers.delete(timer);
-        if (typeof response === "string") this.onLine(response);
-        else this.onPacket(response.subarray(2, -1));
+        const bytes = typeof response === "string" ? this.encoder.encode(response + "\n") : response;
+        this.onBytes("RX", bytes);
+        this.replies.push(bytes);
       }, this.link === "RS485" ? 45 : 260);
       this.timers.add(timer);
     }

@@ -1,7 +1,7 @@
 (() => {
   "use strict";
   const { links, commandText, parseReply, matchesReply, LineBuffer } = globalThis.ROVProtocol;
-  const { marker, wireLimit, decode, packetHex } = globalThis.ROVTelemetry;
+  const { marker, wireLimit, decode } = globalThis.ROVTelemetry;
 
   class ReplyFramer {
     constructor(onLine, onPacket, onNotice) {
@@ -55,6 +55,9 @@
 
     attach(endpoint) {
       this.endpoint = endpoint;
+      endpoint.onBytes = (direction, bytes) => {
+        if (this.endpoint === endpoint) this.callbacks.log(this.id, direction, bytes);
+      };
       endpoint.onLine = (line) => {
         if (this.endpoint === endpoint) this.receive(line);
       };
@@ -107,7 +110,6 @@
         }, links[this.id].timeoutMs);
         Promise.resolve().then(() => {
           if (this.endpoint !== endpoint || this[slot] !== request) return;
-          this.callbacks.log(this.id, "TX", line);
           return endpoint.send(line);
         }).catch((error) => {
           if (this[slot] === request) this.settle(slot, error);
@@ -116,7 +118,6 @@
     }
 
     receive(line) {
-      this.callbacks.log(this.id, "RX", line);
       const response = parseReply(line);
       if (this.urgent && matchesReply(this.urgent.line, response, true)) {
         this.settle("urgent", null, response);
@@ -129,7 +130,6 @@
       const waiting = this.normal?.line.startsWith("SENS,ALL,");
       try {
         const response = decode(packet);
-        this.callbacks.log(this.id, "RX", `HEX ${response.wireBytes} B · ${packetHex(packet)}`);
         if (waiting) this.settle("normal", null, response);
       } catch (error) {
         error.name = "TelemetryFrameError";
@@ -185,6 +185,7 @@
         while (!this.closing) {
           const { value, done } = await reader.read();
           if (done) break;
+          this.onBytes("RX", value);
           this.replies.push(value);
         }
       } catch (error) {
@@ -196,8 +197,10 @@
       if (!this.closing) this.onLost(failure);
     }
 
-    send(line) {
-      return this.writer.write(this.encoder.encode(line + "\n"));
+    async send(line) {
+      const bytes = this.encoder.encode(line + "\n");
+      await this.writer.write(bytes);
+      this.onBytes("TX", bytes);
     }
 
     async close() {

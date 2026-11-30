@@ -4,12 +4,14 @@
   const motorLabels = { M1: "左舷水平 · GPIO 39 / 40", M2: "垂直 · GPIO 41 / 42", M4: "右舷水平 · GPIO 7 / 6" };
 
   const views = {
-    links: { label: "通信", title: "通信与控制权", description: "验证串口握手、固件状态和两端控制权切换。" },
+    links: { label: "总览", title: "总览操作台", description: "选择通信链路，连接水下机器人。" },
+    vehicle: { label: "水下视图", title: "水下姿态视图", description: "观察车头和车身的倾斜方向，对照姿态、水深与目标距离。" },
     motors: { label: "推进器", title: "推进器测试", description: "单独调试三台推进器，或发送整机方向和混控指令。" },
     all: { label: "综合遥测", title: "综合遥测", description: "同时读取姿态、水压、水温、深度和超声距离，查看实际样本率与每包字节数。" },
     imu: { label: "IMU", title: "IMU 测试", description: "查看姿态、加速度、角速度、磁场原始值和四元数。" },
     depth: { label: "水深", title: "水深测试", description: "读取水压和温度，在水面归零后测量相对深度。" },
     range: { label: "超声波", title: "超声波测试", description: "用水下已知距离的目标核对 DYP-L08 读数。" },
+    comms: { label: "通信管理", title: "通信管理", description: "管理两条串口链路，检查固件应答与主板控制权。" },
   };
   const colors = ["#087d7d", "#5466c5", "#b56324"];
   const telemetry = {
@@ -49,20 +51,25 @@
 
   function linkPanel() {
     return `
-      <section class="panel">
-        <div class="panel-heading"><h2>串口连接</h2></div>
+      <section class="panel link-panel">
+        <div class="panel-heading"><h2>设备连接</h2></div>
         <div class="link-list">${Object.entries(links).map(([id, link]) => `
           <div class="link-row">
             <span class="link-icon ${id.toLowerCase()}" aria-hidden="true"></span>
             <div class="link-details">
-              <strong>${link.label}</strong><span class="subtle">${link.baud} baud · 8N1</span>
+              <strong>${link.label}</strong><span class="link-type">${id === "RS485" ? "有线串口" : "无线电台"}</span>
             </div>
             ${status(`link-${id}`, "未连接")}
-            <button class="button outline" type="button" data-port="${id}" aria-label="连接 ${link.label}">选择串口</button>
+            <span class="link-spec">${link.baud} baud <b>·</b> 8N1</span>
+            <button class="button primary" type="button" data-port="${id}" aria-label="连接 ${link.label}">选择串口</button>
           </div>`).join("")}
         </div>
         <p class="field-hint" id="serial-hint"></p>
-      </section>
+      </section>`;
+  }
+
+  function diagnosticsPanel() {
+    return `
       <section class="panel">
         <div class="panel-heading"><h2>固件指令</h2></div>
         <div class="button-row">
@@ -165,7 +172,7 @@
           <button type="button" class="button outline" data-poll="${view}" aria-pressed="false">连续读取</button>
           ${view === "depth" ? '<button type="button" class="button outline" id="zero-depth">水面归零</button>' : ""}
         </div>
-        ${view === "imu" ? '<p class="field-hint" id="imu-rate">连续读取目标 30 Hz</p>' : ""}
+        ${view === "imu" ? '<p class="field-hint" id="imu-rate">连续读取目标 30 Hz</p><p class="subtle" id="imu-attitude-reference" hidden>姿态角与趋势已按本次归零显示</p>' : ""}
         ${view === "depth" ? `<p class="field-hint">将探头置于水面并静置，再点击归零。</p>
           <div class="zero-row"><span>归零状态</span>${status("zero-state", "未查询")}</div>` : ""}
         ${view === "range" ? '<p class="field-hint">固件默认接受 50–8000 mm。超量程或盲区返回状态码 5。</p>' : ""}
@@ -173,7 +180,7 @@
       <section class="panel">
         <div class="panel-heading"><h2>${config.chart}</h2><span class="subtle" id="trace-count-${view}">0 个有效样本</span></div>
         <ul class="legend">${config.traces.map((trace, i) => `<li><i style="--series:${colors[i]}"></i>${trace.label}</li>`).join("")}</ul>
-        <canvas id="trace-${view}" class="trace" role="img" aria-label="${config.chart}"></canvas>
+        <div id="trace-${view}" class="trace" role="img" aria-label="${config.chart}"></div>
       </section>
       ${config.groups ? `<section class="panel" data-sensor-details="${config.sensor}">
         <div class="panel-heading"><h2>原始数据分量</h2></div>
@@ -189,26 +196,25 @@
       ["range", "超声波", [["目标距离", "mm", "range"]]],
     ];
     return `
-      <section class="panel">
-        <div class="panel-heading"><h2>传感器快照</h2>${status("all-frame-state", "未查询")}</div>
-        <div class="button-row">
+      <section class="panel telemetry-panel">
+        <div class="panel-heading"><h2>传感器遥测</h2><div class="button-row">
           <button type="button" class="button primary" id="all-read">读取一次</button>
           <button type="button" class="button outline" data-poll="all" aria-pressed="false">连续读取</button>
-        </div>
-        <p class="field-hint" id="all-rate">目标 30 Hz</p>
-        <p class="field-hint" id="all-packet">等待二进制回包</p>
+        </div></div>
         <div class="combined-grid">${groups.map(([id, title, readings]) => `
-          <section class="combined-card">
+          <section class="combined-card sensor-${id}">
             <div class="panel-heading"><h2>${title}</h2>${status(`all-status-${id}`, "未查询")}</div>
-            <p class="subtle" id="all-age-${id}">—</p>
-            ${id === "depth" ? '<p class="subtle" id="all-depth-reference">—</p>' : ""}
             <dl>${readings.map(([label, unit, key]) => `<div><dt>${label}</dt><dd><strong data-all-value="${key}">—</strong> <span>${unit}</span></dd></div>`).join("")}</dl>
+            <p class="subtle" id="all-age-${id}">—</p>
+            ${id === "imu" ? '<p class="subtle" id="all-attitude-reference" hidden>以本次归零为参考</p>' : ""}
+            ${id === "depth" ? '<p class="subtle" id="all-depth-reference">—</p>' : ""}
           </section>`).join("")}</div>
+        <div class="packet-details">${status("all-frame-state", "未查询")}<span id="all-rate">目标 30 Hz</span><span id="all-packet">等待二进制回包</span></div>
       </section>
-      <section class="panel">
+      <section class="panel inline-trend">
         <div class="panel-heading"><h2>姿态趋势</h2><span class="subtle" id="all-trace-count">0 个有效样本</span></div>
         <ul class="legend">${telemetry.imu.traces.map((trace, i) => `<li><i style="--series:${colors[i]}"></i>${trace.label}</li>`).join("")}</ul>
-        <canvas id="trace-all" class="trace" role="img" aria-label="综合遥测姿态趋势"></canvas>
+        <div id="trace-all" class="trace" role="img" aria-label="综合遥测姿态趋势"></div>
       </section>`;
   }
 
@@ -227,14 +233,19 @@
               <button type="button" class="button danger" id="estop">急停</button>
             </div>
           </div>
-          <nav aria-label="测试项目" class="nav">
+          <div class="nav-strip"><nav aria-label="测试项目" class="nav">
             ${Object.entries(views).map(([view, spec]) => `<a href="#${view}" data-nav="${view}">${spec.label}</a>`).join("")}
           </nav>
+          <div class="drawer-tools">
+            <button type="button" data-toggle-drawer="history" aria-expanded="false" aria-controls="history-drawer"><i class="tool-icon chart-icon" aria-hidden="true"></i>历史曲线</button>
+            <button type="button" data-toggle-drawer="serial" aria-expanded="false" aria-controls="serial-drawer"><i class="tool-icon serial-icon" aria-hidden="true">&gt;_</i>原始串口</button>
+          </div></div>
         </div>
       </header>
       <main id="content" class="workspace" tabindex="-1">
         <section class="intro" aria-labelledby="page-title">
-          <div><h1 id="page-title"></h1><p id="page-description"></p></div>
+          <canvas class="sea-map" aria-hidden="true" width="840" height="270"></canvas>
+          <div class="intro-copy"><h1 id="page-title"></h1><p id="page-description"></p></div>
           <dl class="board-summary" aria-label="当前链路最近一次主板回报">
             <div><dt>控制权</dt><dd id="owner-state">未查询</dd></div>
             <div><dt>PWM</dt><dd id="pwm-state">未查询</dd></div>
@@ -259,94 +270,86 @@
         <div class="bench">
           <div class="view-stack">
             <div data-view-section="links" class="view" hidden>${linkPanel()}</div>
-            <div data-view-section="motors" class="view" hidden>${motorPanel()}</div>
             <div data-view-section="all" class="view" hidden>${combinedPanel()}</div>
+            <div data-view-section="vehicle" class="view" hidden><div id="vehicle-view"></div></div>
+            <div data-view-section="motors" class="view" hidden>${motorPanel()}</div>
+            <div data-view-section="comms" class="view" hidden>${diagnosticsPanel()}</div>
             ${Object.keys(telemetry).map((view) => `<div data-view-section="${view}" class="view" hidden>${sensorPanel(view)}</div>`).join("")}
           </div>
-          <aside class="console" aria-labelledby="console-heading">
-            <div class="console-heading"><h2 id="console-heading"><span aria-hidden="true" class="terminal-icon">&gt;_</span> 串口记录</h2>
-              <button type="button" id="clear-log" class="button quiet">清空</button>
+          <dialog id="history-drawer" class="instrument-drawer history-drawer" aria-labelledby="history-heading">
+            <div class="drawer-heading"><h2 id="history-heading"><span class="chart-icon" aria-hidden="true"></span>历史数据曲线</h2>
+              <div class="drawer-actions">
+                <button type="button" class="button danger" data-drawer-estop disabled>急停</button>
+                <button type="button" class="drawer-close" data-close-drawer="history" aria-label="关闭历史曲线" autofocus>×</button>
+              </div>
+            </div><div id="history-content"></div>
+          </dialog>
+          <dialog id="serial-drawer" class="instrument-drawer console" aria-labelledby="console-heading">
+            <div class="console-heading drawer-heading"><h2 id="console-heading"><span aria-hidden="true" class="terminal-icon">&gt;_</span> 原始串口数据</h2>
+              <div class="drawer-actions">
+                <button type="button" class="button danger" data-drawer-estop disabled>急停</button>
+                <button type="button" class="drawer-close" data-close-drawer="serial" aria-label="关闭原始串口" autofocus>×</button>
+              </div>
             </div>
+            <div class="serial-toolbar"><span>收发记录</span><button type="button" id="clear-log" class="button quiet">清空</button></div>
+            <div class="log-columns" aria-hidden="true"><span>时间</span><span>链路</span><span>方向</span><span>数据</span></div>
             <div class="log" id="log" tabindex="0" aria-label="串口收发记录">
               <p class="empty-log" id="empty-log">等待发送指令</p>
             </div>
             <form id="command-form">
+              <p id="serial-notice" role="status"></p>
               <label class="field" for="raw-command">手动命令</label>
               <div class="console-input">
                 <input type="text" id="raw-command" placeholder="例如 PING" autocomplete="off" spellcheck="false" maxlength="127">
                 <button type="submit" class="button primary" id="raw-submit">发送</button>
               </div>
             </form>
-          </aside>
+          </dialog>
         </div>
       </main>`;
+    drawSeaMap(document.querySelector(".sea-map"));
   }
 
-  function drawTrend(canvas, points, config) {
-    const { width, height } = canvas.getBoundingClientRect();
-    if (!width || !height) return;
-    const ratio = window.devicePixelRatio || 1;
-    const backingWidth = Math.round(width * ratio);
-    const backingHeight = Math.round(height * ratio);
-    if (canvas.width !== backingWidth) canvas.width = backingWidth;
-    if (canvas.height !== backingHeight) canvas.height = backingHeight;
+  // Static bathymetric contours behind the workspace heading.
+  function drawSeaMap(canvas) {
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
-    ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-    ctx.clearRect(0, 0, width, height);
-    ctx.font = "12px ui-monospace, Consolas, monospace";
-    ctx.fillStyle = "#546b79";
-    if (!points.length) {
-      ctx.textAlign = "center";
-      ctx.fillText("完成一次读取后，这里显示趋势。", width / 2, height / 2);
-      return;
-    }
-    const values = points.flatMap(({ values }) => config.traces.map(({ index }) => values[index]));
-    const rawMin = Math.min(...values);
-    const rawMax = Math.max(...values);
-    const padding = Math.max((rawMax - rawMin) * 0.12, config.unit === "mm" ? 2 : 0.02);
-    const min = rawMin - padding;
-    const max = rawMax + padding;
-    const left = config.unit === "mm" ? 63 : 56;
-    const right = width - 16;
-    const top = 18;
-    const bottom = height - 28;
-    const newest = points.at(-1).time;
-    const oldest = Math.min(points[0].time, newest - 5000);
-    for (let i = 0; i <= 4; i++) {
-      const y = top + (bottom - top) * i / 4;
-      const value = max - (max - min) * i / 4;
-      ctx.strokeStyle = "#e0e8ec";
+    const { width, height } = canvas;
+    const step = 7;
+    const columns = Math.ceil(width / step) + 1;
+    const rows = Math.ceil(height / step) + 1;
+    const field = Array.from({ length: rows }, (_, row) => Array.from({ length: columns }, (_, col) => {
+      const x = col * step;
+      const y = row * step;
+      return Math.sin(x / 109 + y / 180) * .9 + Math.cos(y / 76 - x / 123)
+        + .33 * Math.cos(x / 59 + y / 83) + .15 * Math.sin(x / 35 - y / 49);
+    }));
+    for (let level = -24; level <= 24; level++) {
+      const z = level / 10;
       ctx.beginPath();
-      ctx.moveTo(left, y);
-      ctx.lineTo(right, y);
+      for (let row = 0; row < rows - 1; row++) {
+        for (let col = 0; col < columns - 1; col++) {
+          const vertices = [[col, row], [col + 1, row], [col + 1, row + 1], [col, row + 1]];
+          let start = true;
+          for (let edge = 0; edge < 4; edge++) {
+            const [x1, y1] = vertices[edge];
+            const [x2, y2] = vertices[(edge + 1) % 4];
+            const a = field[y1][x1], b = field[y2][x2];
+            if ((z > a) === (z > b)) continue;
+            const t = (z - a) / (b - a);
+            const x = (x1 + (x2 - x1) * t) * step;
+            const y = (y1 + (y2 - y1) * t) * step;
+            if (start) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+            start = !start;
+          }
+        }
+      }
+      ctx.lineWidth = level % 5 === 0 ? 1.5 : .85;
+      ctx.strokeStyle = level % 5 === 0 ? "#6db4a3" : "#478779";
       ctx.stroke();
-      ctx.fillStyle = "#546b79";
-      ctx.textAlign = "right";
-      ctx.fillText(config.unit === "mm" ? value.toFixed(0) : value.toFixed(2), left - 10, y + 4);
     }
-    ctx.fillText("末次样本", right, height - 7);
-    ctx.textAlign = "left";
-    ctx.fillText(`-${Math.round((newest - oldest) / 1000)}s`, left, height - 7);
-    config.traces.forEach(({ index }, series) => {
-      ctx.strokeStyle = colors[series];
-      ctx.fillStyle = colors[series];
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      let x = left;
-      let y = bottom;
-      points.forEach((point, i) => {
-        x = left + (right - left) * (point.time - oldest) / (newest - oldest);
-        y = bottom - (bottom - top) * (point.values[index] - min) / (max - min);
-        if (i === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
-      });
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(x, y, 3, 0, Math.PI * 2);
-      ctx.fill();
-    });
   }
 
-  globalThis.ROVViews = { views, telemetry, layout, drawTrend };
+  globalThis.ROVViews = { views, telemetry, layout };
 })();

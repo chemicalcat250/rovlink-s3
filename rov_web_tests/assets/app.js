@@ -4,13 +4,16 @@
   const { links, motorIds, sensorStatus, commandText } = globalThis.ROVProtocol;
   const { Channel, WebSerialEndpoint } = globalThis.ROVTransport;
   const { DemoBoard, DemoEndpoint } = globalThis.ROVSimulation;
-  const { views, telemetry, layout, drawTrend } = globalThis.ROVViews;
+  const { views, telemetry, layout } = globalThis.ROVViews;
+  const { drawTrend } = globalThis.ROVCharts;
   const linkIds = Object.keys(links);
   const serialAvailable = window.isSecureContext && "serial" in navigator;
   const $ = (selector) => document.querySelector(selector);
   const $$ = (selector) => Array.from(document.querySelectorAll(selector));
   const nameOf = (id) => links[id].label;
   const isStop = (line) => line === "ESTOP" || line === "MOVE,STOP";
+  const entryView = document.body.dataset.view;
+  const autoTelemetry = (view) => view === "links" || view === "vehicle";
 
   let active = "RS485";
   let currentView = null;
@@ -22,6 +25,8 @@
   let polling = null;
   let pollTransfer = null;
   let zeroWatch = null;
+  let sensorRender = 0;
+  let openDrawer = null;
   const closing = new Set();
   const reports = {};
   const channels = {};
@@ -29,52 +34,63 @@
   function emptyReport() {
     return {
       status: null, link: null, estop: null, samples: {}, traces: {},
+      orientation: ROVAttitude.createReference(),
       imu: { sequence: 0, angles: null, summary: null, batchSupported: null },
       combined: { sequence: 0, latest: null, trace: [], missed: 0, invalid: 0, lastBad: false, packet: null },
     };
   }
 
   function setText(element, text, tone) {
-    element.textContent = text;
-    element.dataset.tone = tone || "";
+    if (element.textContent !== text) element.textContent = text;
+    if (element.dataset.tone !== (tone || "")) element.dataset.tone = tone || "";
   }
 
   function notice(text, tone = "") {
     setText($("#notice"), text, tone);
+    if (openDrawer === "serial") setText($("#serial-notice"), text, tone);
   }
 
   function log(id, direction, message) {
-    const list = $("#log");
-    const atEnd = list.scrollHeight - list.scrollTop - list.clientHeight < 25;
-    $("#empty-log")?.remove();
-    const entry = document.createElement("div");
-    entry.className = "log-entry";
-    entry.dataset.direction = direction;
-    const time = document.createElement("time");
-    time.dateTime = new Date().toISOString();
-    time.textContent = new Date().toLocaleTimeString("zh-CN", { hour12: false });
-    entry.append(time);
-    for (const [className, text] of [["log-link", nameOf(id)], ["log-direction", direction], ["log-message", message]]) {
-      const part = document.createElement("span");
-      part.className = className;
-      part.textContent = text;
-      entry.append(part);
-    }
-    list.append(entry);
-    if (list.childElementCount > 240) list.firstElementChild.remove();
-    if (atEnd) list.scrollTop = list.scrollHeight;
+    serialLog.append(id, direction, message);
   }
 
-  function clearLog() {
-    const empty = document.createElement("p");
-    empty.id = "empty-log";
-    empty.className = "empty-log";
-    empty.textContent = "等待发送指令";
-    $("#log").replaceChildren(empty);
+  function setDrawer(next) {
+    const previous = openDrawer;
+    openDrawer = next;
+    for (const button of $$("[data-toggle-drawer]")) {
+      const name = button.dataset.toggleDrawer;
+      const open = name === next;
+      button.setAttribute("aria-expanded", String(open));
+      const dialog = $(`#${name}-drawer`);
+      if (open && !dialog.open) dialog.showModal();
+      if (!open && dialog.open) dialog.close();
+    }
+    historyPanel.setVisible(next === "history");
+    serialLog.setVisible(next === "serial");
+    if (next === "serial") setText($("#serial-notice"), "", "");
+    vehicle.setVisible(currentView === "vehicle" && !next);
+    if (next) $(`[data-close-drawer="${next}"]`).focus({ preventScroll: true });
+    else if (previous) $(`[data-toggle-drawer="${previous}"]`).focus({ preventScroll: true });
+    scheduleSensorRender();
+  }
+
+  function renderSections(ready) {
+    document.body.dataset.view = currentView;
+    document.body.dataset.ready = String(ready);
+    let visible = [currentView];
+    if (currentView === "links" && ready) visible = ["all", "motors"];
+    if (currentView === "links") {
+      $("#page-description").textContent = ready ? "监测传感器读数，控制三台推进器。" : views.links.description;
+    }
+    if (currentView === "comms") visible = ["links", "comms"];
+    for (const section of $$("[data-view-section]")) section.hidden = !visible.includes(section.dataset.viewSection);
+    vehicle.setVisible(currentView === "vehicle" && !openDrawer);
   }
 
   function renderControls() {
     const ready = channels[active].connected;
+    renderSections(ready);
+    historyPanel.setActive(active);
     const locked = Boolean(operation || priorityInFlight.size || switching);
     const stoppingHere = priorityInFlight.has(active);
     for (const id of linkIds) {
@@ -101,6 +117,7 @@
     $("#source-state").textContent = ready ? `${nameOf(active)} · ${simulation ? "模拟连接" : "串口已打开"}`
       : `${nameOf(active)} · 未连接`;
     $("#estop").disabled = !ready || stoppingHere || switching;
+    for (const button of $$("[data-drawer-estop]")) button.disabled = $("#estop").disabled;
     $("#raw-submit").disabled = !ready || locked;
     $("#all-read").disabled = !ready || locked;
     $("#zero-depth").disabled = !ready || locked || Boolean(zeroWatch);
@@ -137,8 +154,20 @@
     return Math.abs(value) >= 1e5 ? value.toExponential(3) : value.toFixed(decimals);
   }
 
+  function zeroAttitude() {
+    const { combined, orientation } = reports[active];
+    if (!channels[active].connected || !ROVAttitude.canZero(combined.latest)) {
+      notice("等待新的有效 IMU 姿态后再归零。", "warm");
+      return;
+    }
+    orientation.capture(combined.latest.attitude.angles);
+    historyPanel.refreshOrientation();
+    renderSensor();
+    notice(`${nameOf(active)} 姿态已归零，当前车头方向设为正前方。`, "good");
+  }
+
   function renderCombined() {
-    const combined = reports[active].combined;
+    const { combined, orientation } = reports[active];
     const frame = combined.latest;
     const state = polling?.view === "all" && polling.id === active ? polling : null;
     const rate = state?.measuredRate;
@@ -156,7 +185,8 @@
       $(`#all-age-${id}`).textContent = !reading ? "—" : reading.ageMs === null ? "尚无有效样本"
         : `${reading.status === 0 ? "样本年龄" : "最近有效样本年龄"} ${reading.ageLowerBound ? "≥" : "约 "}${reading.ageMs} ms`;
     }
-    const [roll, pitch, yaw] = frame?.attitude.angles || [];
+    const [roll, pitch, yaw] = orientation.angles(frame?.attitude.angles) || [];
+    $("#all-attitude-reference").hidden = !orientation.calibrated;
     const values = [
       ["roll", roll, 3], ["pitch", pitch, 3], ["yaw", yaw, 3],
       ["depth", frame?.depth.depthM, 3], ["pressure", frame?.depth.pressureKpa, 2],
@@ -167,11 +197,24 @@
     }
     $("#all-depth-reference").textContent = frame ? `参考 ${frame.depth.surfaceKpa.toFixed(2)} kPa · ${frame.depth.zeroed ? "已归零" : "按标准气压估算"}` : "—";
     $("#all-trace-count").textContent = `${combined.trace.length} 个有效样本`;
-    drawTrend($("#trace-all"), combined.trace, telemetry.imu);
+    if (currentView === "all") drawTrend($("#trace-all"), combined.trace, telemetry.imu, orientation);
+  }
+
+  function scheduleSensorRender() {
+    if (sensorRender) return;
+    sensorRender = requestAnimationFrame(() => {
+      sensorRender = 0;
+      renderSensor();
+    });
   }
 
   function renderSensor() {
-    if (currentView === "all") {
+    if (openDrawer) return;
+    if (currentView === "vehicle") {
+      vehicle.update(reports[active].combined.latest, reports[active].orientation);
+      return;
+    }
+    if (currentView === "all" || (currentView === "links" && channels[active].connected)) {
       renderCombined();
       return;
     }
@@ -180,6 +223,7 @@
     const report = reports[active];
     const sample = report.samples[config.sensor];
     const isImu = config.sensor === "IMU";
+    const angles = isImu ? report.orientation.angles(report.imu.angles) : null;
     const latest = isImu ? report.imu.summary : sample;
     const section = $(`[data-view-section="${currentView}"]`);
     const sampleTone = !latest ? "" : latest.status === 0 ? "good" : latest.age === -1 ? "warm" : "bad";
@@ -191,7 +235,7 @@
       const field = element.dataset.value;
       let value = sample?.values[Number(field)];
       let decimals = 3;
-      if (isImu && Number(field) >= 13) value = report.imu.angles?.[Number(field) - 13];
+      if (isImu && Number(field) >= 13) value = angles?.[Number(field) - 13];
       if (field === "norm" && sample?.age >= 0) value = Math.hypot(...sample.values.slice(0, 3));
       if (field === "surface") value = sample?.surface;
       if (field === "meters" && sample?.age >= 0) value = sample.values[0] / 1000;
@@ -201,6 +245,7 @@
       element.textContent = displayValue(value, decimals);
     }
     if (isImu) {
+      $("#imu-attitude-reference").hidden = !report.orientation.calibrated;
       const imuPoll = polling?.view === "imu" && polling.id === active ? polling : null;
       const label = report.imu.batchSupported === false ? "逐条读取" : "目标 30 Hz";
       const measured = imuPoll?.measuredRate;
@@ -218,7 +263,7 @@
     }
     const trace = report.traces[config.sensor] || [];
     $(`#trace-count-${currentView}`).textContent = `${trace.length} 个有效样本`;
-    drawTrend($(`#trace-${currentView}`), trace, config);
+    drawTrend($(`#trace-${currentView}`), trace, config, isImu ? report.orientation : null);
   }
 
   function appendImuBatch(report, response) {
@@ -286,8 +331,9 @@
     return next.length;
   }
 
-  function applyReply(id, response, rateState = null) {
+  function applyReply(id, response, rateState = null, detailsOnly = false) {
     const report = reports[id];
+    historyPanel.record(id, response, detailsOnly);
     const motorChanged = response.kind === "ack"
       && /^(?:OK,(?:M[124]|MOTION|MIXCFG),|OK,(?:ESTOP|RESET)$)/.test(response.raw);
     if (motorChanged) {
@@ -334,17 +380,17 @@
     } else if (response.raw === "OK,ZERO,DEPTH,STARTED" && report.samples.DEPTH) {
       report.samples.DEPTH.zeroState = "BUSY";
     }
-    if (id === active || motorChanged) renderBoard();
-    if (id === active) renderSensor();
+    if (motorChanged || (id === active && ["status", "link"].includes(response.kind))) renderBoard();
+    if (id === active && ["telemetry", "sensor"].includes(response.kind)) scheduleSensorRender();
   }
 
   function showView() {
     const hash = location.hash.slice(1);
     if (hash === "content" && currentView) return;
-    const next = Object.hasOwn(views, hash) ? hash : document.body.dataset.view;
-    if (currentView !== next) stopPolling();
+    const next = Object.hasOwn(views, hash) ? hash : entryView;
+    const changed = currentView !== next;
+    if (changed && !(polling?.view === "all" && (autoTelemetry(next) || next === "all"))) stopPolling();
     currentView = next;
-    for (const section of $$("[data-view-section]")) section.hidden = section.dataset.viewSection !== next;
     for (const item of $$("[data-nav]")) {
       if (item.dataset.nav === next) item.setAttribute("aria-current", "page");
       else item.removeAttribute("aria-current");
@@ -355,6 +401,13 @@
     document.title = `${title} | 水下机器人联调`;
     renderControls();
     renderSensor();
+    if (changed) startOverview();
+  }
+
+  function startOverview(announce = true) {
+    if (autoTelemetry(currentView) && channels[active].connected && !polling && !switching && !zeroWatch) {
+      startPolling("all", announce);
+    }
   }
 
   function selectLink(id) {
@@ -367,9 +420,11 @@
     renderBoard();
     renderSensor();
     notice(`已选择 ${nameOf(id)}。`, channels[id].connected ? "good" : "");
+    startOverview();
   }
 
   function linked(id) {
+    historyPanel.beginSession(id, Boolean(simulation), reports[id].orientation);
     if (!channels[active].connected) active = id;
     renderControls();
     renderBoard();
@@ -380,7 +435,8 @@
     reports[id] = emptyReport();
     if (polling?.id === id) stopPolling();
     if (zeroWatch?.id === id) stopZeroWatch();
-    if (id === active) {
+    const wasActive = id === active;
+    if (wasActive && !switching) {
       active = linkIds.find((candidate) => channels[candidate].connected) || id;
     }
     log(id, "SYS", reason);
@@ -388,6 +444,7 @@
     renderControls();
     renderBoard();
     renderSensor();
+    if (wasActive) startOverview();
   }
 
   async function togglePort(id) {
@@ -424,6 +481,7 @@
     } finally {
       connecting = null;
       renderControls();
+      if (channel.connected && active === id) startOverview();
     }
   }
 
@@ -456,6 +514,7 @@
     renderControls();
     renderBoard();
     renderSensor();
+    startOverview();
   }
 
   function abortError() {
@@ -508,6 +567,7 @@
   async function priorityStop(command) {
     const id = active;
     if (!channels[id].connected || priorityInFlight.has(id) || switching) return;
+    const resumeOverview = autoTelemetry(currentView) && polling?.view === "all" && polling.id === id;
     priorityInFlight.add(id);
     cancelOperation();
     stopPolling();
@@ -515,9 +575,11 @@
     renderControls();
     const label = command === "ESTOP" ? "急停" : "停车";
     notice(`${nameOf(id)} 正在发送${label}，等待主板确认。`, "warm");
+    let confirmed = false;
     try {
       const reply = await channels[id].request(command, true);
       applyReply(id, reply);
+      confirmed = true;
       if (id === active) notice(`${nameOf(id)} 主板已确认${label}。`, "good");
     } catch (error) {
       log(id, "SYS", error.message);
@@ -525,6 +587,7 @@
     } finally {
       priorityInFlight.delete(id);
       renderControls();
+      if (confirmed && resumeOverview && active === id) startOverview(false);
     }
   }
 
@@ -632,7 +695,7 @@
     }
   }
 
-  function startPolling(view) {
+  function startPolling(view, announce = true) {
     if (polling) {
       stopPolling();
       renderControls();
@@ -641,10 +704,12 @@
       return;
     }
     const state = { view, id: active, nextDetailsAt: 0, rateStart: null, received: [], retryingAfterTimeout: false };
+    // Read board state once on entering the overview. All automatic commands are read-only.
+    const boardQueries = autoTelemetry(currentView) ? ["STATUS", "LINK"] : [];
     polling = state;
     renderControls();
     renderSensor();
-    notice(`${nameOf(state.id)} 正在连续读取。`, "good");
+    if (announce) notice(`${nameOf(state.id)} 正在连续读取。`, "good");
     const tick = async () => {
       if (polling !== state) return;
       if (operation || priorityInFlight.size || pollTransfer) {
@@ -657,15 +722,21 @@
       const isCombined = view === "all";
       const started = performance.now();
       const batch = isImu && (imu.batchSupported === null || (imu.batchSupported && started < state.nextDetailsAt));
-      const line = isCombined ? `SENS,ALL,${reports[id].combined.sequence}`
-        : batch ? `SENS,IMU_BATCH,${imu.sequence}` : `SENS,${telemetry[view].sensor}`;
+      const boardQuery = boardQueries.shift();
+      // The combined packet omits accelerometer, gyro, magnetometer and quaternion fields.
+      const detail = !boardQuery && isCombined && reports[id].combined.latest && started >= state.nextDetailsAt;
+      if (detail) state.nextDetailsAt = started + (id === "RS485" ? 500 : 4000);
+      const line = boardQuery || (detail ? "SENS,IMU" : isCombined ? `SENS,ALL,${reports[id].combined.sequence}`
+        : batch ? `SENS,IMU_BATCH,${imu.sequence}` : `SENS,${telemetry[view].sensor}`);
       try {
         const transfer = channels[id].request(line);
         pollTransfer = transfer;
         const response = await transfer;
         if (polling !== state) return;
         if (response.kind === "error") {
-          if (batch && ["UNKNOWN_COMMAND", "UNKNOWN_SENSOR"].includes(response.code)) {
+          if (detail && ["UNKNOWN_COMMAND", "UNKNOWN_SENSOR"].includes(response.code)) {
+            state.nextDetailsAt = Infinity;
+          } else if (batch && ["UNKNOWN_COMMAND", "UNKNOWN_SENSOR"].includes(response.code)) {
             imu.batchSupported = false;
             renderSensor();
           } else {
@@ -676,15 +747,15 @@
             measureSampleRate(state, batch ? response.samples.length : Number(response.status === 0));
           }
           if (isImu && !batch) state.nextDetailsAt = performance.now() + (id === "RS485" ? 2000 : 5000);
-          applyReply(id, response, isCombined ? state : null);
+          applyReply(id, response, isCombined ? state : null, Boolean(detail));
           if (state.retryingAfterTimeout) {
             state.retryingAfterTimeout = false;
             notice(`${nameOf(id)} 已恢复连续读取。`, "good");
           }
         }
-        const spacing = isImu || isCombined
-          ? (id === "LORA" ? 30 : Math.max(0, (isImu && imu.batchSupported === false ? 1000 / 30 : 100) - (performance.now() - started)))
-          : (id === "RS485" ? 500 : 900);
+        // Follow the firmware's acquisition periods. The radio needs a turnaround gap.
+        const period = isImu || isCombined ? 1000 / 30 : view === "depth" ? 200 : 500;
+        const spacing = Math.max(id === "LORA" ? 30 : 0, period - (performance.now() - started));
         state.timer = setTimeout(tick, spacing);
       } catch (error) {
         if (polling !== state) return;
@@ -714,7 +785,7 @@
     const combined = reports[id].combined;
     ++combined.invalid;
     combined.lastBad = true;
-    if (id === active && currentView === "all") renderCombined();
+    if (id === active) scheduleSensorRender();
   }
 
   function stopZeroWatch() {
@@ -825,14 +896,34 @@
   }
 
   layout();
+  const vehicle = ROVVehicle.create($("#vehicle-view"), { onZero: zeroAttitude });
+  const serialLog = ROVSerialLog.create($("#log"));
+  const historyPanel = ROVHistory.create($("#history-content"));
   for (const id of linkIds) {
     reports[id] = emptyReport();
     channels[id] = new Channel(id, { log, changed: linked, closed: unlinked });
   }
   $("#simulation").addEventListener("click", () => void toggleSimulation());
   $("#estop").addEventListener("click", () => void priorityStop("ESTOP"));
+  for (const button of $$("[data-drawer-estop]")) button.addEventListener("click", () => {
+    setDrawer(null);
+    void priorityStop("ESTOP");
+  });
   $("#arbitration").addEventListener("click", testArbitration);
-  $("#clear-log").addEventListener("click", clearLog);
+  $("#clear-log").addEventListener("click", () => serialLog.clear());
+  for (const button of $$("[data-toggle-drawer]")) {
+    button.addEventListener("click", () => setDrawer(openDrawer === button.dataset.toggleDrawer ? null : button.dataset.toggleDrawer));
+  }
+  for (const button of $$("[data-close-drawer]")) button.addEventListener("click", () => setDrawer(null));
+  for (const dialog of $$("dialog.instrument-drawer")) {
+    dialog.addEventListener("cancel", (event) => {
+      event.preventDefault();
+      setDrawer(null);
+    });
+    dialog.addEventListener("click", (event) => {
+      if (event.target === dialog && event.clientX < dialog.getBoundingClientRect().left) setDrawer(null);
+    });
+  }
   $("#all-read").addEventListener("click", () => runCommand(`SENS,ALL,${reports[active].combined.sequence}`));
   $("#zero-depth").addEventListener("click", () => void startZero());
   $("#fault").addEventListener("change", (event) => {
@@ -850,7 +941,7 @@
   for (const button of $$("[data-sample]")) button.addEventListener("click", () => runCommand(`SENS,${telemetry[button.dataset.sample].sensor}`));
   for (const button of $$("[data-poll]")) button.addEventListener("click", () => startPolling(button.dataset.poll));
   window.addEventListener("hashchange", showView);
-  window.addEventListener("resize", renderSensor);
+  window.addEventListener("resize", scheduleSensorRender);
   showView();
   renderBoard();
 })();
