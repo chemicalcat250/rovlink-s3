@@ -28,6 +28,8 @@ node rov_web_tests/serve.mjs
 
 ## 接入手持遥控器 V2
 
+**RS485 需要两端分别接 EN，并更新两块 ESP32-S3 的固件。** 断电后，将遥控器 GPIO6 接本机 TTL485 第 5 脚，机器人主板 GPIO17（CN3B）接本机模块 EN。两个 EN 独立控制，不能互连。原版遥控器 PCB 没有这条走线，见[两端接线和验证](rov_firmware/README.md#rs485-方向控制)。
+
 从仓库根目录单独构建遥控器固件。
 
 ```sh

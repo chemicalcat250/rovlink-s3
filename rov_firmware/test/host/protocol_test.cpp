@@ -64,7 +64,12 @@ void expectStopped() {
 
 void testSetupAndMotorCommands() {
     assert(Serial0.baud == 115200 && Serial0.mode == SERIAL_8N1 && Serial0.rx == 44 && Serial0.tx == 43);
+    const auto &wired = mockUart(UART_NUM_0);
+    assert(wired.mode == UART_MODE_RS485_HALF_DUPLEX && wired.rtsPin == 17 && wired.boundInRx);
+    assert(pinModes[17] == OUTPUT && pinLevels[17] == LOW);
     assert(Serial1.baud == 115200 && Serial1.mode == SERIAL_8N1 && Serial1.rx == 5 && Serial1.tx == 4);
+    assert(mockUart(UART_NUM_1).mode == UART_MODE_UART);
+    assert(mockUart(UART_NUM_1).rtsPin == UART_PIN_NO_CHANGE);
     assert((pwmPins == std::array<int, 6>{39, 40, 41, 42, 7, 6}));
     assert(pinModes[16] == OUTPUT && pinModes[15] == OUTPUT && pinLevels[16] == 0 && pinLevels[15] == 0);
     expectStopped();
@@ -102,6 +107,32 @@ void testSetupAndMotorCommands() {
     expect(command(Serial0, "M4,OFF"), "OK,M4,OFF\n");
     expect(command(Serial1, "LINK"), "LINK,NONE,READY\n");
     expectStopped();
+}
+
+void testWiredTurnaround() {
+    send(Serial0, "PING");
+    advance(110);
+    expect(take(Serial0), "");  // No idle-time framing on RS485.
+    send(Serial0, "\n");
+    advance(1);
+    send(Serial0, "PING\n");
+    advance(2);
+    expect(take(Serial0), "");  // Guard restarts at the last received byte.
+    advance(2);
+    expect(take(Serial0), "PONG\nPONG\n");
+
+    // A full TX FIFO must not block command processing or discard replies.
+    fifoChunkSize = 0;
+    send(Serial0, "MOVE,FWD,40\n");
+    advance(4);
+    assert(duties[1] == 40 && duties[4] == 40);
+    send(Serial0, "MOVE,STOP\n");
+    advance(1);
+    expectStopped();
+    expect(take(Serial0), "");
+    fifoChunkSize = 17;
+    advance(5);
+    expect(take(Serial0), "OK,MOTION,FWD,40\nOK,MOTION,STOP\n");
 }
 
 void testMotionAndArbitration() {
@@ -154,6 +185,8 @@ void testFramingAndStopWhileBusy() {
     send(Serial0, "ESTOP\n");
     advance(1);
     expectStopped();
+    expect(take(Serial0), "");
+    advance(2);  // Only the ACK waits for turnaround.
     expect(take(Serial0), "OK,ESTOP\n");
     expect(take(Serial1), "");
     fifoChunkSize = 1;
@@ -236,6 +269,31 @@ void testBinaryTelemetryAndTextReply() {
     assert(crc == u16(raw.size() - 2));
 }
 
+void testWiredSetupFailure() {
+    auto &wired = mockUart(UART_NUM_0);
+    for (int fault = 0; fault < 3; ++fault) {
+        wired = {};
+        Serial0.driverReady = fault != 0;
+        wired.failMode = fault == 1;
+        wired.failPin = fault == 2;
+        setup();
+        assert(pinModes[17] == OUTPUT && pinLevels[17] == LOW);
+        assert(wired.rtsPin == UART_PIN_NO_CHANGE);
+        expect(command(Serial0, "MOVE,FWD,100"), "");
+        expectStopped();
+        expect(command(Serial1, "LINK"), "LINK,NONE,READY\n");
+        expect(command(Serial1, "MOVE,FWD,30"), "OK,MOTION,FWD,30\n");
+        assert(duties[1] == 30 && duties[4] == 30);
+        expect(command(Serial1, "MOVE,STOP"), "OK,MOTION,STOP\n");
+        expectStopped();
+        Serial0.incoming.clear();  // Reboot the mock port.
+    }
+    wired = {};
+    Serial0.driverReady = true;
+    setup();
+    expect(command(Serial0, "HELLO"), "ACK,HELLO\n");
+}
+
 void testRangeFrameAndPwmFault() {
     uint16_t distance = 0;
     const uint8_t valid[4]{0xFF, 0x01, 0xF4, 0xF4};
@@ -287,10 +345,12 @@ void startSensors(SensorReadings &readings) {
 int main() {
     setup();
     testSetupAndMotorCommands();
+    testWiredTurnaround();
     testMotionAndArbitration();
     testFramingAndStopWhileBusy();
     testSensorRepliesAndZero();
     testBinaryTelemetryAndTextReply();
+    testWiredSetupFailure();
     testRangeFrameAndPwmFault();
-    std::puts("PASS: PWM and control, ESTOP, sensor snapshots and zeroing, binary telemetry and text replies, range and PWM fault");
+    std::puts("PASS: RS485 EN, turnaround and fault isolation, PWM and control, ESTOP, sensor snapshots and zeroing, binary telemetry, range and PWM fault");
 }

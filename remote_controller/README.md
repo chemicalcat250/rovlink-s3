@@ -35,6 +35,8 @@ python remote_controller/firmware/test/host/run.py
 
 ## 首次联调
 
+**V2 接线变更**。原版 V3.3 PCB 的 TTL485 第 5 脚 EN 未布线。断电后从开发板插座第 39 脚（GPIO6）补线到本机模块 EN。机器人主板的模块 EN 另接主板 GPIO17。两块板都要更新固件，见[接线和验证](../rov_firmware/README.md#rs485-方向控制)。
+
 1. **断开推进器动力电源**，保留主板逻辑供电。按[烧录说明](firmware/README.md#构建更新与测试)选中遥控器的原生 USB 端口。开机直接进入信息页，沿用已保存的摇杆校准或默认值。
 2. 在摇杆测试页检查三个轴和四个按键。若松手后显示偏移，长按 **A** 2 秒[校准中位](firmware/README.md#摇杆测试与中位校准)。长按 **FUNC** 2 秒进入方向设置页，按需[切换 RS485 的 TX/RX](firmware/README.md#切换-rs485-收发引脚)。再次长按 **FUNC** 回到信息页。
 3. 主板按链路分配控制权，避免网页和遥控器同时在同一链路发送指令。切换控制端前先停车，确认 `LINK,NONE,READY` 和 M1、M2、M4 均为 `OFF`。

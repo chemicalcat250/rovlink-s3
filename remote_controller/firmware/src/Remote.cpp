@@ -4,6 +4,11 @@
 
 namespace rc {
 namespace {
+uint32_t replyGapMs(Link port) {
+    // The ROV now spends 2 ms of the previous 12 ms wired gap before its reply.
+    return port == Link::Radio ? 30 : 10;
+}
+
 bool equal(const char *a, const char *b) { return std::strcmp(a, b) == 0; }
 
 bool take(const char *&p, const char *literal) {
@@ -149,7 +154,7 @@ void Remote::onLine(const char *p, uint32_t now) {
                 // Do not automatically reapply a held stick.
                 if (locked || outputs == Axes{}) {
                     reconnect(now);
-                    gapMs_ = port_ == Link::Radio ? 30 : 12;
+                    gapMs_ = replyGapMs(port_);
                 } else {
                     fail(now);
                 }
@@ -193,7 +198,7 @@ void Remote::onLine(const char *p, uint32_t now) {
     op_ = next;
     waiting_ = false;
     lastReply_ = now;
-    gapMs_ = port_ == Link::Radio ? 30 : 12;
+    gapMs_ = replyGapMs(port_);
 }
 
 const char *Remote::receive(Link port, uint8_t byte, uint32_t now) {

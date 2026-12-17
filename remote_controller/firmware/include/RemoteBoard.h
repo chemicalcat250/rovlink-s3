@@ -27,6 +27,7 @@ constexpr uint8_t kLcdMadctl = 0xC8;  // MX, MY, BGR
 constexpr uint32_t kLcdHz = 12000000;
 constexpr uint8_t kWiredRx = 44;
 constexpr uint8_t kWiredTx = 43;
+constexpr uint8_t kWiredEn = 6;  // V3.3 jumper from GPIO6 to TTL485 pin 5 (EN).
 struct WiredPins { uint8_t rx, tx; };
 constexpr WiredPins wiredPins(bool swapped) {
     return swapped ? WiredPins{kWiredTx, kWiredRx} : WiredPins{kWiredRx, kWiredTx};

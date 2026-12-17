@@ -6,6 +6,7 @@
 #include "Remote.h"
 #include "RemoteBoard.h"
 #include "Screen.h"
+#include "WiredPort.h"
 
 #if !ARDUINO_USB_CDC_ON_BOOT || !ARDUINO_USB_MODE
 #error "RC V3.3 reserves UART0 for RS-485. Enable native USB Serial/JTAG CDC."
@@ -44,17 +45,6 @@ bool saveSetting(const char *key, uint8_t value) {
     const auto written = prefs.putUChar(key, value);
     prefs.end();
     return written == 1;
-}
-
-// Swap only the TTL side of the RS-485 adapter. Detach both old signals
-// before reusing the previous TX pin for RX. No UART polarity inversion.
-bool configureWired(bool swapped) {
-    Serial0.end();
-    const auto pins = board::wiredPins(swapped);
-    Serial0.setRxBufferSize(512);
-    Serial0.begin(board::kBaud, SERIAL_8N1, pins.rx, pins.tx);
-    Serial0.setDebugOutput(false);
-    return bool(Serial0);
 }
 
 bool saveCalibration(const Calibration &cal) {
@@ -105,9 +95,9 @@ void report(const Sample &raw, const Input &in) {
     const char *state = remote.selfTest() ? "SELFTEST" :
         remote.page() == Page::Direction ? "DIRECTION" : states[unsigned(remote.health())];
     const auto pins = board::wiredPins(remote.wiredSwapped());
-    logUsb("%s %s %s 485=TX%u/RX%u flips=%u armed=%u cap=%d ADC=%d,%d,%d right/fwd/up=%d,%d,%d neutral=%u keys=%u%u%u%u\n",
+    logUsb("%s %s %s 485=TX%u/RX%u/EN%u flips=%u armed=%u cap=%d ADC=%d,%d,%d right/fwd/up=%d,%d,%d neutral=%u keys=%u%u%u%u\n",
            linkName(remote.port()), state, stages[unsigned(panel.stage())], unsigned(pins.tx),
-           unsigned(pins.rx), remote.directionMask(),
+           unsigned(pins.rx), unsigned(board::kWiredEn), remote.directionMask(),
            unsigned(remote.armed()), remote.speedLimit(), raw.adc[0], raw.adc[1], raw.adc[2],
            in.sticks[0], in.sticks[1], in.sticks[2], unsigned(in.centered),
            unsigned(raw.stop), unsigned(raw.b), unsigned(raw.func), unsigned(raw.a));
@@ -115,6 +105,7 @@ void report(const Sample &raw, const Input &in) {
 }  // namespace
 
 void setup() {
+    holdWiredReceive();
     Serial.begin(115200);
     Serial.setTxTimeoutMs(0);
     esp_log_level_set("*", ESP_LOG_NONE);
@@ -139,7 +130,7 @@ void setup() {
 
 void loop() {
     const uint32_t now = millis();
-    if (remote.port() == Link::Wired) drain(Serial0, Link::Wired, now);
+    if (remote.port() == Link::Wired && Serial0) drain(Serial0, Link::Wired, now);
     drain(Serial1, Link::Radio, now);
     if (now - sampledAt >= 5) {
         sampledAt = now;
@@ -151,10 +142,10 @@ void loop() {
         const Link oldPort = remote.port();
         const char *cmd = remote.tick(now, in);
         if (oldPort != remote.port()) {
-            if (remote.port() == Link::Radio) Serial0.end();
+            if (remote.port() == Link::Radio) stopWired();
             else if (!configureWired(remote.wiredSwapped())) logUsb("UART0 startup failed\n");
         }
-        if (cmd) {
+        if (cmd && (remote.port() == Link::Radio || Serial0)) {
             auto &uart = remote.port() == Link::Radio ? Serial1 : Serial0;
             char line[40];
             const int n = std::snprintf(line, sizeof(line), "%s\n", cmd);
@@ -168,7 +159,7 @@ void loop() {
             const bool wired = remote.port() == Link::Wired;
             const bool ok = (!wired || configureWired(remote.wiredSwapped())) &&
                             saveSetting(kWiredKey, remote.wiredSwapped());
-            if (!ok && wired) configureWired(oldSwap);
+            if (!ok && wired && !configureWired(oldSwap)) logUsb("UART0 restore failed\n");
             remote.directionSaved(ok, now);
         }
         if (in.action == Action::Save) {

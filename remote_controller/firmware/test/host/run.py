@@ -31,6 +31,7 @@ def main():
     test("mix_test")
     test("telemetry_test")
     test("remote_test")
+    test("wired_test", "-Itest/host/wired")
     test("screen_test", "src/Screen.cpp")
     test("pages_test", "src/Screen.cpp")
     if not options.unit:

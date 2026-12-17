@@ -23,6 +23,7 @@ ControlProtocol control(m1, m2, m4, motion, sensors);
 
 constexpr unsigned kReadBudget = 128;
 constexpr size_t kResponseQueueSize = 8;
+constexpr uint32_t kRs485TurnaroundUs = 2000;
 constexpr uint32_t kTelemetryIntervalUs = 1000000 / 30;
 uint32_t nextTelemetryAtUs = 0;
 
@@ -31,18 +32,29 @@ public:
     CommandPort(HardwareSerial &serial, uart_port_t uart, ControlLink link, uint32_t guardMs)
         : serial_(serial), uart_(uart), link_(link), guardMs_(guardMs) {}
 
-    void begin(const board::UartPins &pins) {
+    bool begin(const board::UartPins &pins) {
         serial_.setRxBufferSize(512);
         serial_.begin(pins.baud, SERIAL_8N1, pins.rx, pins.tx);
+        enabled_ = bool(serial_);
+        if (enabled_ && link_ == ControlLink::Rs485) {
+            // ESP32-S3 half-duplex mode initializes RTS low (receive).
+            // Route it to EN only after that, leaving TX and RX unchanged.
+            enabled_ = uart_set_mode(uart_, UART_MODE_RS485_HALF_DUPLEX) == ESP_OK &&
+                       uart_set_pin(uart_, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE,
+                                    board::kRs485En, UART_PIN_NO_CHANGE) == ESP_OK;
+        }
+        return enabled_;
     }
 
     void receive() {
+        if (!enabled_) return;  // Never execute commands on a failed port.
         for (unsigned i = 0; i < kReadBudget && serial_.available(); ++i) {
             const int byte = serial_.read();
             if (byte < 0) {
                 break;
             }
             lastByteMs_ = millis();
+            if (link_ == ControlLink::Rs485) lastRxUs_ = micros();
             handle(frame_.feed(static_cast<uint8_t>(byte), lastByteMs_));
         }
         if (!serial_.available()) {
@@ -51,17 +63,24 @@ public:
     }
 
     void transmit() {
-        if (!queued_) {
+        if (!enabled_ || !queued_) {
             return;
         }
         Response &head = responses_[head_];
+        // Let the peer release the bus before the first byte. Keep the LF
+        // framing rule and refill long responses without inter-chunk delays.
+        if (head.sent == 0 && link_ == ControlLink::Rs485 &&
+            (serial_.available() || micros() - lastRxUs_ < kRs485TurnaroundUs)) {
+            return;
+        }
         const uint32_t now = millis();
         if (head.sent == 0 && guardMs_ != 0
             && (frame_.pending() || now - lastByteMs_ < guardMs_
                 || static_cast<int32_t>(now - head.readyAtMs) < 0)) {
             return;
         }
-        // The driver uses no TX ring buffer. This call fills only the free FIFO space.
+        // IDF 4.4.7 uart_tx_chars asserts RTS on FIFO writes in half-duplex
+        // mode. Its TX_DONE ISR releases EN after the last stop bit.
         const int written = uart_tx_chars(uart_, head.data + head.sent, head.length - head.sent);
         if (written > 0) {
             head.sent += written;
@@ -116,8 +135,10 @@ private:
     uart_port_t uart_;
     ControlLink link_;
     uint32_t guardMs_;
+    bool enabled_ = false;
     CommandFrame frame_;
     uint32_t lastByteMs_ = 0;
+    uint32_t lastRxUs_ = 0;
     Response responses_[kResponseQueueSize]{};
     size_t head_ = 0;
     size_t queued_ = 0;
@@ -135,6 +156,7 @@ void holdLow(uint8_t pin) {
 }  // namespace
 
 void setup() {
+    holdLow(board::kRs485En);
     holdLow(board::kSpareMotorA);
     holdLow(board::kSpareMotorB);
     for (const auto &pins : {kVertical, kLeft, kRight}) {
@@ -148,15 +170,17 @@ void setup() {
 
     Serial.begin(115200);  // Native USB console.
     esp_log_level_set("*", ESP_LOG_NONE);
-    rs485.begin(board::kRs485);
+    const bool rs485Ready = rs485.begin(board::kRs485);
+    if (!rs485Ready) holdLow(board::kRs485En);
     lora.begin(board::kLoRa);
     startSensors(sensors);
 
     Serial.printf("ROV N16R8 | PWM M1=%u M2=%u M4=%u | M3=%u/%u LOW\n",
                   unsigned(m1Ready), unsigned(m2Ready), unsigned(m4Ready),
                   unsigned(board::kSpareMotorA), unsigned(board::kSpareMotorB));
-    Serial.printf("RS485 RX=%u TX=%u | LoRa RX=%u TX=%u %lu baud | I2C SDA=%u SCL=%u | Range RX=%u TX=%u\n",
+    Serial.printf("RS485 RX=%u TX=%u EN=%u %s | LoRa RX=%u TX=%u %lu baud | I2C SDA=%u SCL=%u | Range RX=%u TX=%u\n",
                   unsigned(board::kRs485.rx), unsigned(board::kRs485.tx),
+                  unsigned(board::kRs485En), rs485Ready ? "HALF_DUPLEX" : "DISABLED",
                   unsigned(board::kLoRa.rx), unsigned(board::kLoRa.tx),
                   static_cast<unsigned long>(board::kLoRa.baud),
                   unsigned(board::kI2cSda), unsigned(board::kI2cScl),

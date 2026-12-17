@@ -482,6 +482,10 @@ void startSensors(SensorReadings &readings) {
 
 int main() {
     setup();
+    assert(mockUart(UART_NUM_0).mode == UART_MODE_RS485_HALF_DUPLEX);
+    assert(mockUart(UART_NUM_0).rtsPin == 17 && mockUart(UART_NUM_0).boundInRx);
+    assert(mockUart(UART_NUM_1).mode == UART_MODE_UART);
+    assert(mockUart(UART_NUM_1).rtsPin == UART_PIN_NO_CHANGE);
     testFromPanel({}, {2048, 2048, 2048});
     testFromPanel({{{3650, 2010, 400}, {3650, 2060, 400}, {400, 2140, 3650}}},
                   {2010, 2060, 2140});

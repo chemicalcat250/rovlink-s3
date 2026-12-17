@@ -27,6 +27,9 @@ void ledcAttachPin(uint8_t pin, uint8_t channel);
 void ledcWrite(uint8_t channel, uint32_t value);
 
 struct HardwareSerial {
+    bool driverReady = true;
+    explicit operator bool() const { return driverReady && baud != 0; }
+
     void setRxBufferSize(unsigned) {}
 
     void begin(uint32_t speed, uint32_t config, uint8_t receive, uint8_t transmit) {
