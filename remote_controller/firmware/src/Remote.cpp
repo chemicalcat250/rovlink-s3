@@ -4,8 +4,6 @@
 
 namespace rc {
 namespace {
-constexpr int kLimits[] = {80, 160, 255};
-
 bool equal(const char *a, const char *b) { return std::strcmp(a, b) == 0; }
 
 bool take(const char *&p, const char *literal) {
@@ -49,7 +47,6 @@ bool parseStatus(const char *p, Axes &outputs, bool &locked) {
 
 }  // namespace
 
-int Remote::speedLimit() const { return kLimits[gear_]; }
 bool Remote::stopping() const { return op_ == Op::Stop || op_ == Op::Emergency; }
 
 void Remote::reconnect(uint32_t now, bool clearSensors) {
@@ -65,7 +62,6 @@ void Remote::reconnect(uint32_t now, bool clearSensors) {
     }
     unsupported_ = nextPoll_ = 0;
     lastPoll_ = now;
-    gear_ = 0;
     showGear_ = false;
     health_ = Health::Connecting;
     lastReply_ = now;
@@ -77,10 +73,7 @@ void Remote::reconnect(uint32_t now, bool clearSensors) {
 void Remote::priority(Op stop) {
     if (op_ == Op::Emergency || op_ == stop) return;
     slew_ = Slew{};
-    if (stop == Op::Emergency) {
-        gear_ = 0;
-        pendingTest_ = false;
-    }
+    if (stop == Op::Emergency) pendingTest_ = false;
     op_ = stop;
     resetRequested_ = false;
     waiting_ = false;
@@ -91,7 +84,6 @@ void Remote::priority(Op stop) {
 
 void Remote::fail(uint32_t now) {
     armed_ = false;
-    gear_ = 0;
     if (claimed_) {
         // The peer can execute a command even if its reply was lost.
         priority(Op::Stop);
@@ -343,7 +335,7 @@ void Remote::action(uint32_t now, const Input &in) {
         }
         break;
     case Action::Speed:
-        gear_ = (gear_ + 1) % 3;
+        gear_ = (gear_ + 1) % kLimits.size();
         gearAt_ = now;
         showGear_ = true;
         break;
@@ -404,7 +396,6 @@ const char *Remote::tick(uint32_t now, const Input &in) {
         if (now - sentAt_ < timeout) return nullptr;
         if (stopping()) {
             armed_ = false;
-            gear_ = 0;
             waiting_ = false;  // Only idempotent stops get retried.
         } else {
             fail(now);

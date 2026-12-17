@@ -102,14 +102,14 @@ bool sent(const std::string &cmd) {
     return std::find(logLines.begin(), logLines.end(), cmd) != logLines.end();
 }
 
-void testFromPanel() {
+void testFromPanel(const Calibration &cal, const Axes &center) {
     usePanel = true;
-    const Axes center{2010, 2060, 2140};
+    raw = {};
     raw.adc = center;
-    const Calibration cal{{{3750, 2010, 400}, {3750, 2060, 400}, {400, 2140, 3750}}};
     panel.begin(now, raw, cal);
     pump(900);
     assert(panel.stage() == Stage::Ready && !remote.armed());
+    assert(remote.speedLimit() == 255);
     expect(0, 0, 0);
     auto pressA = [] {
         raw.a = true;
@@ -119,24 +119,31 @@ void testFromPanel() {
     };
     pressA();
     assert(remote.armed() && remote.led(now, panel.stage()));
-    raw.adc = {2010, 400, 3750};
-    pump(500);
-    expect(80, 80, 80);
+    // Real sticks can stop short of both 12-bit ADC rails.
+    raw.adc = {center[0], 400, 3600};
+    pump(750);
+    expect(255, 255, 255);
+    assert((remote.confirmedOutputs() == Axes{255, 255, 255}));
     raw.adc = center;
     pump(5);
     expect(0, 0, 0);
     pump(500);
-    raw.adc[0] = 3750;  // Physical left
-    pump(200);
-    assert(sent("MOVE,LEFT,80,80"));
-    expect(-80, 0, 80);
+    raw.adc = {center[0], 3600, 400};
+    pump(750);
+    expect(-255, -255, -255);
+    raw.adc = center;
+    pump(500);
+    raw.adc[0] = 3600;  // Physical left
+    pump(400);
+    assert(sent("MOVE,LEFT,255,255"));
+    expect(-255, 0, 255);
     raw.adc = center;
     pump(500);
     expect(0, 0, 0);
     raw.adc[0] = 400;   // Physical right
-    pump(200);
-    assert(sent("MOVE,RIGHT,80,80"));
-    expect(80, 0, -80);
+    pump(400);
+    assert(sent("MOVE,RIGHT,255,255"));
+    expect(255, 0, -255);
     raw.stop = true;
     pump(5);
     expect(0, 0, 0);
@@ -168,6 +175,8 @@ void testWired() {
     pump(50, Action::Arm);
     assert(!remote.armed());
     joystick({});
+    assert(remote.speedLimit() == 255);
+    pump(50, Action::Speed);
     pump(50, Action::Arm);
     assert(remote.armed() && remote.speedLimit() == 80);
     joystick({0, 255, 0});
@@ -196,6 +205,10 @@ void testWired() {
     expect(0, 0, 0);
     assert(remote.armed() && sent("MOVE,STOP"));
     pump(50, Action::Speed);
+    assert(remote.speedLimit() == 160);
+    joystick({0, 255, -255});
+    expect(160, -160, 160);
+    joystick({});
     pump(50, Action::Speed);
     assert(remote.speedLimit() == 255);
     joystick({30, 100, 0});
@@ -223,7 +236,7 @@ void testWired() {
     expect(0, 0, 0);
     pump(650, Action::KeyB);
     expect(0, 0, 0);
-    assert(remote.port() == Link::Radio && !remote.armed() && remote.speedLimit() == 80);
+    assert(remote.port() == Link::Radio && !remote.armed() && remote.speedLimit() == 255);
 }
 
 // Use real button debounce, the complete remote and both board UARTs.
@@ -247,6 +260,8 @@ void testPages() {
     assert(remote.zeroMask() == 7 && remote.notice(now) == Notice::Zeroed);
     assert(!sent("ZERO,DEPTH") && !sent("ESTOP") && !remote.armed());
     press(raw.func, 1995);  // Cancel a near-complete hold. No gear or page change.
+    assert(remote.page() == Page::Info && remote.speedLimit() == 255);
+    press(raw.func);
     assert(remote.page() == Page::Info && remote.speedLimit() == 80);
     press(raw.a);
     assert(remote.armed());
@@ -313,6 +328,7 @@ void testPages() {
     press(raw.func, 2050);
     pump(500);
     assert(remote.page() == Page::Info && !remote.armed() && remote.health() == Health::Ready);
+    assert(remote.speedLimit() == 80);
     assert(remote.telemetry().depthRelative && remote.telemetry().imuRelative);
     press(raw.a);
     raw.adc[1] = 3900;
@@ -325,6 +341,7 @@ void testPages() {
     pump(500);
     press(raw.b, 500);
     assert(remote.port() == Link::Radio && !remote.armed());
+    assert(remote.speedLimit() == 80);
     assert(!remote.telemetry().imuRelative && !remote.telemetry().depthRelative);
     press(raw.b);
     assert(remote.port() == Link::Wired && !remote.armed());
@@ -343,6 +360,7 @@ void testPages() {
     raw.func = false;
     pump(300);
     assert(remote.health() == Health::Ready && !remote.armed());
+    assert(remote.speedLimit() == 80);
     usePanel = false;
     remote = Remote{};
     input = Input{{}, true, true, Action::None};
@@ -353,6 +371,12 @@ void testWireless() {
     joystick({}, 600);
     assert(remote.health() == Health::Ready);
     pump(100, Action::Arm);
+    joystick({0, 255, 0}, 1750);
+    expect(255, 0, 255);
+    joystick({}, 600);
+    expect(0, 0, 0);
+    pump(100, Action::Speed);
+    assert(remote.speedLimit() == 80);
     logLines.clear();
     joystick({51, 153, 255}, 1750);
     expect(43, 80, 25);
@@ -458,7 +482,9 @@ void startSensors(SensorReadings &readings) {
 
 int main() {
     setup();
-    testFromPanel();
+    testFromPanel({}, {2048, 2048, 2048});
+    testFromPanel({{{3650, 2010, 400}, {3650, 2060, 400}, {400, 2140, 3650}}},
+                  {2010, 2060, 2140});
     testPages();
     testWired();
     testWireless();

@@ -40,7 +40,8 @@ public:
     void enableTelemetry() { pollSensors_ = true; }
     const Telemetry &telemetry() const { return telemetry_; }
     Health health() const { return health_; }
-    int speedLimit() const;
+    static constexpr std::array<int, 3> kLimits{80, 160, 255};
+    int speedLimit() const { return kLimits[gear_]; }
     bool led(uint32_t now, Stage stage) const;
 
 private:
@@ -70,7 +71,9 @@ private:
     bool waiting_ = false, armed_ = false, claimed_ = false;
     uint32_t sentAt_ = 0, lastReply_ = 0, lastStatus_ = 0;
     uint32_t gapMs_ = 0;
-    unsigned gear_ = 0;
+    // Start at full range. Only a deliberate FUNC tap changes the limit
+    // during this power cycle, including across page changes and reconnects.
+    unsigned gear_ = kLimits.size() - 1;
     uint32_t gearAt_ = 0;
     bool showGear_ = false;
 

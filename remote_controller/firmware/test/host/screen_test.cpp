@@ -53,6 +53,8 @@ void testStopWhilePolling() {
         query("HELLO", "ACK,HELLO\n");
         query("LINK", "LINK,NONE,READY\n");
         query("STATUS", "STATUS,M1,OFF,0,F;M2,OFF,0,F;M4,OFF,0,F;ESTOP,0\n");
+        in.action = Action::Speed;
+        assert(!rc.tick(time, in) && rc.speedLimit() == 80);
         in.action = Action::Arm;
         assert(!rc.tick(time, in) && rc.armed());
         in.action = Action::None;

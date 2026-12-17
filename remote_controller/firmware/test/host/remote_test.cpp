@@ -147,6 +147,20 @@ void testNeutralAndCalibration() {
         assert(normalize(2000 + direction * 233, axis) == 0);
         assert(normalize(2000 + direction * 240, axis) == direction * 11);
     }
+    // Preserve proportional control up to the outer margin in both directions.
+    for (AxisRange r : {AxisRange{0, 2048, 4095}, AxisRange{400, 2010, 3650}}) {
+        for (int endpoint : {r.negative, r.positive}) {
+            const int dir = endpoint > r.center ? 1 : -1;
+            const int full = std::abs(endpoint - r.center) * (r.negative == 0 ? 75 : 95) / 100;
+            int previous = 0;
+            for (int d = 0; d <= 2048; ++d) {
+                const int value = dir * normalize(r.center + dir * d, r);
+                assert(previous <= value && value <= 255);
+                assert((value == 255) == (d >= full));
+                previous = value;
+            }
+        }
+    }
     Panel panel;
     Sample raw{{2000, 2000, 2000}, false, false, false, false};
     const Calibration saved{{{4000, 2000, 0}, axis, axis}};

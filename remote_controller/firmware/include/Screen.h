@@ -12,7 +12,7 @@ struct ScreenState {
     Page page = Page::Info;
     Notice notice = Notice::None;
     unsigned zeroMask = 0;
-    int cap = 80;
+    int cap = Remote::kLimits.back();
     bool armed = false, centered = false, stopping = false, emergency = false;
     bool wiredSwapped = false, selfTest = false;
     unsigned pageProgress = 0, calibrationProgress = 0;

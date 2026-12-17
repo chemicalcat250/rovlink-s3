@@ -9,6 +9,8 @@ namespace {
 constexpr int kTravel = 550;  // Minimum ADC excursion on each side of center.
 constexpr uint32_t kPowerMs = 300;  // U11 delays JOY_3V3 after EN.
 constexpr int kDeadZone = 10;  // Inclusive on the calibrated -255..255 scale.
+constexpr int kNominalFullPercent = 75;  // Sticks may never reach the ADC rails.
+constexpr int kMeasuredFullPercent = 95; // Keep the travel of a measured endpoint.
 constexpr uint32_t kDebounceMs = 25;
 constexpr uint32_t kLongMs = 2000;
 
@@ -28,11 +30,19 @@ bool validCalibration(const Calibration &cal) {
 int normalize(int sample, AxisRange r) {
     const int delta = sample - r.center;
     const bool positive = (delta > 0) == (r.positive > r.center);
-    const int span = std::abs((positive ? r.positive : r.negative) - r.center);
+    const int endpoint = positive ? r.positive : r.negative;
+    const int span = std::abs(endpoint - r.center);
     const int dead = std::max(90, span * 8 / 100);
-    if (span <= dead || std::abs(delta) <= dead) return 0;
-    const int value = (std::min(span, std::abs(delta)) - dead) * 255 / (span - dead);
-    if (value <= kDeadZone) return 0;
+    // Keep the original ADC threshold for +/-11 so the outer margin
+    // cannot turn neutral noise into a command.
+    constexpr int first = kDeadZone + 1;
+    const int start = dead + ((span - dead) * first + 254) / 255;
+    const int distance = std::abs(delta);
+    if (span <= dead || distance < start) return 0;
+    const bool nominal = endpoint == 0 || endpoint == 4095;
+    const int full = span * (nominal ? kNominalFullPercent : kMeasuredFullPercent) / 100;
+    const int value = distance >= full ? 255
+        : first + (distance - start) * (255 - first) / (full - start);
     return positive ? value : -value;
 }
 
