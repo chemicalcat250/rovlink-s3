@@ -1,6 +1,6 @@
 # ROVLink S3
 
-ROVLink S3 是一套基于 ESP32-S3-N16R8 的水下机器人控制固件与网页调试台。主控驱动左右水平推进器和一个垂直推进器，采集姿态、水压、水温、相对深度和超声距离。地面端可以通过 RS485 或 LoRa 使用同一套命令，查看遥测并切换控制权。
+ROVLink S3 包含水下机器人主板固件、手持遥控器和网页调试台。主板和遥控器均使用 ESP32-S3-N16R8。主板驱动左右水平推进器和一个垂直推进器，采集姿态、水压、水温、相对深度和超声距离。遥控器和网页调试台通过 RS485 或 LoRa 使用同一套命令，查看遥测并切换控制权。
 
 ## 先试网页模拟
 
@@ -26,11 +26,22 @@ node rov_web_tests/serve.mjs
 
 **通信中断后，主板保持最后的推进器输出。** 主动断开前发送 `MOVE,STOP`，等待 `OK,MOTION,STOP`。任一链路都可以发送 `ESTOP` 停车并锁定驱动。[控制权与急停协议](rov_firmware/PROTOCOL.md#系统与控制权)
 
+## 接入 V3.3 手持遥控器
+
+从仓库根目录单独构建遥控器固件。
+
+```sh
+pio run -d remote_controller/firmware
+```
+
+按[遥控器说明](remote_controller/README.md)核对接线、烧录并完成摇杆校准。首次联调保持推进器动力断开。若此前用网页控制，先在网页停车并确认控制权已释放，再用遥控器选择链路。双杆回中后点按 **A** 启用，按 **B** 停车并退出控制，按 **STOP** 请求急停锁定。
+
 ## 工程导航
 
 | 入口 | 内容 |
 | --- | --- |
 | [集成固件](rov_firmware/README.md) | PlatformIO 工程、板卡接线、LoRa 配置和实机联调步骤 |
+| [手持遥控器](remote_controller/README.md) | V3.3 PCB、装配手册、遥控器固件、摇杆校准、彩屏自检和双端联测 |
 | [串口协议](rov_firmware/PROTOCOL.md) | 推进器命令、双链路仲裁、传感器单位、二进制遥测帧与 CRC |
 | [网页调试台](rov_web_tests/README.md) | 总览操作台、三维水下姿态、历史曲线、CSV 导出和串口联调 |
 | [传感器 SDK](sensor-sdk/README.md) | 便携 C 驱动、ESP32 桥接固件和 Python 调试器 |
@@ -42,8 +53,9 @@ node rov_web_tests/serve.mjs
 
 ```sh
 python rov_firmware/test/host/run.py
+python remote_controller/firmware/test/host/run.py
 ```
 
-测试用模拟串口、PWM 和传感器快照驱动固件命令循环，覆盖推进器混控、急停、双链路仲裁和遥测分帧。推进方向、压力归零和水下测距的实机验收步骤见[固件说明](rov_firmware/README.md#联调)。
+第一条命令用模拟串口、PWM 和传感器快照测试主板命令循环，覆盖推进器混控、急停、双链路仲裁和遥测分帧。第二条测试遥控器输入和彩屏渲染，并直接链接本仓库的主板源码做双端联测。实机验收见[主板联调](rov_firmware/README.md#联调)和[遥控器台架验收](remote_controller/firmware/README.md#台架验收)。
 
 本项目原创代码采用 [MIT 许可证](LICENSE)。
