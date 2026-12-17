@@ -9,12 +9,16 @@ struct ScreenState {
     Link link = Link::Wired;
     Health health = Health::Connecting;
     Stage stage = Stage::Center;
-    ZeroResult zero = ZeroResult::None;
+    Page page = Page::Info;
+    Notice notice = Notice::None;
+    unsigned zeroMask = 0;
     int cap = 80;
     bool armed = false, centered = false, stopping = false, emergency = false;
     bool saveFailed = false, selfTest = false;
     unsigned endpoint = 0;
-    unsigned testProgress = 0;
+    unsigned pageProgress = 0;
+    unsigned selectedMotor = 0, directionMask = 0;
+    std::array<unsigned, 4> keyCounts{};
     Axes adc{}, sticks{}, outputs{};
     Keys keys{};
     Telemetry sensors;

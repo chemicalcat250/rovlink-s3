@@ -18,20 +18,30 @@ Panel panel;
 Remote remote;
 constexpr char kNamespace[] = "rc-v33";
 constexpr char kCalKey[] = "axes-v1";
+constexpr char kDirectionKey[] = "motor-flips";
 uint32_t sampledAt, loggedAt;
 uint32_t displayedAt, failedAt;
 bool lcdStarted, saveFailed;
 Keys pressed{};
 
-Calibration loadCalibration() {
+Calibration loadSettings(unsigned &directions) {
     Preferences prefs;
     Calibration cal{};
     if (prefs.begin(kNamespace, true)) {
+        directions = prefs.getUChar(kDirectionKey, 0);
         if (prefs.getBytesLength(kCalKey) == sizeof(cal))
             prefs.getBytes(kCalKey, cal.data(), sizeof(cal));
         prefs.end();
     }
     return cal;
+}
+
+bool saveDirections(unsigned mask) {
+    Preferences prefs;
+    if (!prefs.begin(kNamespace, false)) return false;
+    const auto written = prefs.putUChar(kDirectionKey, uint8_t(mask));
+    prefs.end();
+    return written == 1;
 }
 
 bool saveCalibration(const Calibration &cal) {
@@ -48,7 +58,6 @@ Sample readPanel() {
     raw.b = digitalRead(board::kB) == LOW;
     raw.a = digitalRead(board::kA) == LOW;
     raw.func = digitalRead(board::kFunc) == LOW;
-    raw.radio = (digitalRead(board::kMode) == HIGH) == board::kHighSelectsLoRa;
     for (unsigned i = 0; i < 3; ++i) {
         for (unsigned j = 0; j < 4; ++j) raw.adc[i] += analogRead(board::kAdc[i]);
         raw.adc[i] /= 4;
@@ -80,9 +89,10 @@ void drain(HardwareSerial &serial, Link port, uint32_t now) {
 void report(const Sample &raw, const Input &in) {
     constexpr const char *stages[] = {"CENTER", "TRAVEL", "CONFIRM", "READY"};
     constexpr const char *states[] = {"CONNECTING", "READY", "BUSY", "LOCKED", "PWM_FAULT"};
-    logUsb("%s %s %s armed=%u cap=%d ADC=%d,%d,%d right/fwd/up=%d,%d,%d neutral=%u keys=%u%u%u%u\n",
-           linkName(remote.port()), remote.selfTest() ? "SELFTEST" : states[unsigned(remote.health())],
-           stages[unsigned(panel.stage())],
+    const char *state = remote.selfTest() ? "SELFTEST" :
+        remote.page() == Page::Direction ? "DIRECTION" : states[unsigned(remote.health())];
+    logUsb("%s %s %s flips=%u armed=%u cap=%d ADC=%d,%d,%d right/fwd/up=%d,%d,%d neutral=%u keys=%u%u%u%u\n",
+           linkName(remote.port()), state, stages[unsigned(panel.stage())], remote.directionMask(),
            unsigned(remote.armed()), remote.speedLimit(), raw.adc[0], raw.adc[1], raw.adc[2],
            in.sticks[0], in.sticks[1], in.sticks[2], unsigned(in.centered),
            unsigned(raw.stop), unsigned(raw.b), unsigned(raw.func), unsigned(raw.a));
@@ -101,15 +111,16 @@ void setup() {
 
     pinMode(board::kLed, OUTPUT);
     digitalWrite(board::kLed, LOW);
-    pinMode(board::kMode, INPUT);
     for (auto pin : {board::kStop, board::kB, board::kFunc, board::kA})
         pinMode(pin, INPUT_PULLUP);
     analogReadResolution(12);
     analogSetAttenuation(ADC_11db);
-    const auto saved = loadCalibration();
+    unsigned directions = 0;
+    const auto saved = loadSettings(directions);
     const Sample boot = readPanel();
     const bool corrected = panel.begin(millis(), boot, saved);
     remote = Remote(boot, corrected);
+    remote.loadDirections(directions);
     if (corrected) {
         saveFailed = !saveCalibration(panel.calibration());
         failedAt = millis();
@@ -127,12 +138,16 @@ void loop() {
         sampledAt = now;
         const Sample raw = readPanel();
         const Input in = panel.sample(now, raw);
+        const auto oldDirections = remote.directionMask();
         if (const char *cmd = remote.tick(now, in)) {
             auto &uart = remote.port() == Link::Radio ? Serial1 : Serial0;
             char line[40];
             const int n = std::snprintf(line, sizeof(line), "%s\n", cmd);
             if (n > 0 && n < int(sizeof(line))) uart.write(line, n);
             logUsb("%s TX %s\n", linkName(remote.port()), cmd);
+        }
+        if (oldDirections != remote.directionMask()) {
+            remote.directionSaved(saveDirections(remote.directionMask()), now);
         }
         if (in.action == Action::Save) {
             const bool ok = saveCalibration(panel.calibration());
@@ -145,8 +160,9 @@ void loop() {
         if (lcdStarted && remote.selfTest()) {
             const Keys keys = raw.keys();
             for (unsigned i = 0; i < keys.size(); ++i) pressed[i] |= keys[i];
-        }
-        if (lcdStarted && (now - displayedAt >= 100 || (!remote.selfTest() && in.action != Action::None))) {
+        } else pressed = {};
+        if (lcdStarted && (now - displayedAt >= 60 || in.action == Action::NextPage ||
+                           (!remote.selfTest() && in.action != Action::None))) {
             displayedAt = now;
             ScreenState state = snapshot(remote, panel, raw, in, now);
             if (state.selfTest) {

@@ -1,6 +1,7 @@
 #include "Drive.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 
@@ -8,16 +9,88 @@ namespace rc {
 namespace {
 int sign(int x) { return (x > 0) - (x < 0); }
 
+// Retain fine steering near center and the entire range at full stick.
+float curve(int value) {
+    const float u = value / 255.0f;
+    return u * (0.55f + 0.45f * u * u);
+}
+
+Target fromMix(int forward, int yaw, int up) {
+    return {forward, yaw, {forward - yaw, up, forward + yaw}};
+}
+
+float ramp(float current, int goal, float fraction) {
+    const float next = fraction == 1.0f ? goal : current + (goal - current) * fraction;
+    // Always sample zero at a reversal, including after a scheduling delay.
+    return current * next < 0 ? 0 : next;
+}
 }  // namespace
 
 Target mix(const Axes &sticks, int limit) {
-    // Positive protocol yaw turns LEFT. Limit the combined peak, not
-    // the two inputs independently, so diagonal travel respects the gear.
-    const int peak = std::max(255, std::abs(sticks[1]) + std::abs(sticks[0]));
-    const int forward = sticks[1] * limit / peak;
-    const int yaw = -sticks[0] * limit / peak;
-    const int up = sticks[2] * limit / 255;
-    return {forward, yaw, {forward - yaw, up, forward + yaw}};
+    // Positive protocol yaw turns LEFT, including while backing up. Scale
+    // both components together to keep the requested turn at saturation.
+    const float forward = curve(sticks[1]), yaw = -curve(sticks[0]);
+    const float gain = limit / std::max(1.0f, std::abs(forward) + std::abs(yaw));
+    return fromMix(int(forward * gain), int(yaw * gain), sticks[2] * limit / 255);
+}
+
+Target applyDirections(Target target, unsigned mask) {
+    for (unsigned i = 0; i < target.motors.size(); ++i)
+        if (mask & (1U << i)) target.motors[i] = -target.motors[i];
+    // The two horizontal outputs always have the same parity. Reconstruct
+    // exact protocol arguments even if only one installation is reversed.
+    target.forward = (target.motors[0] + target.motors[2]) / 2;
+    target.yaw = (target.motors[2] - target.motors[0]) / 2;
+    return target;
+}
+
+Target wireStep(Target requested, const Axes &confirmed) {
+    auto &m = requested.motors;
+    // A long UART round trip can consume an entire local ramp. Require a
+    // confirmed zero before starting a propeller in the opposite direction.
+    for (unsigned i = 0; i < m.size(); ++i)
+        if (m[i] * confirmed[i] < 0) m[i] = 0;
+    if (!m[0] && !m[2]) return fromMix(0, 0, m[1]);
+
+    const int limit = !confirmed[0] && !confirmed[2] ? 5 : 48;
+    const int dl = m[0] - confirmed[0], dr = m[2] - confirmed[2];
+    const int peak = std::max(std::abs(dl), std::abs(dr));
+    if (peak > limit) {
+        m[0] = confirmed[0] + dl * limit / peak;
+        m[2] = confirmed[2] + dr * limit / peak;
+        // MOVE,MIX can only encode two speeds with the same parity. Trim
+        // the larger delta so we never exceed the step or nudge a still motor.
+        if ((m[0] + m[2]) % 2) {
+            if (std::abs(dl) >= std::abs(dr)) m[0] -= sign(dl);
+            else m[2] -= sign(dr);
+        }
+    } else if ((m[0] + m[2]) % 2) {
+        // Reversal clamped one wheel to zero. Preserve that exact zero.
+        const unsigned i = m[0] ? 0 : 2;
+        const int delta = m[i] - confirmed[i];
+        m[i] -= sign(delta ? delta : m[i]);
+    }
+    return fromMix((m[0] + m[2]) / 2, (m[2] - m[0]) / 2, m[1]);
+}
+
+Target Slew::update(const Target &goal, uint32_t now) {
+    const auto &m = goal.motors;
+    if (!m[0] && !m[2]) {
+        *this = Slew{};  // No lingering thrust on neutral, even with M2 on.
+        return goal;
+    }
+    // One PWM count per ms, starting with a normal 5 ms input sample.
+    // Discard time beyond 25 ms so a stalled loop cannot cause a jump.
+    const float step = moving_ ? std::min<uint32_t>(now - last_, 25) : 5;
+    moving_ = true;
+    last_ = now;
+    // A common interpolation fraction preserves the turning radius on
+    // acceleration. Retain sub-count changes until the last quantization.
+    const float distance = std::max(std::abs(m[0] - left_), std::abs(m[2] - right_));
+    const float fraction = distance <= step ? 1.0f : step / distance;
+    left_ = ramp(left_, m[0], fraction);
+    right_ = ramp(right_, m[2], fraction);
+    return fromMix(int((left_ + right_) / 2), int((right_ - left_) / 2), m[1]);
 }
 
 Axes Drive::outputs() const {

@@ -28,7 +28,7 @@ SensorReadings *sensors = nullptr;
 bool fault = false;
 bool depthFail = false;
 Remote remote;
-Input input{Link::Wired, {}, true, true, Action::None};
+Input input{{}, true, true, Action::None};
 Panel panel;
 Sample raw{};
 bool usePanel = false;
@@ -63,6 +63,15 @@ void pump(unsigned duration, Action action = Action::None) {
                 logLines.emplace_back(cmd);
                 inject(remote.port(), cmd);
             }
+        }
+        if (now % 40 == 0) {
+            robot_yabo_sample_t imu{};
+            imu.accel_m_s2[2] = 9.81f;
+            imu.quat_wxyz[0] = 1;
+            imu.euler_rpy_rad[0] = 0.31f;
+            imu.euler_rpy_rad[1] = -0.15f;
+            imu.euler_rpy_rad[2] = 0.72f;
+            sensors->publishImu(ROBOT_SENSOR_OK, imu, now);
         }
         if (now % 500 == 0) sensors->publishRange(ROBOT_SENSOR_OK, 640, now);
         if (now % 200 == 0)
@@ -160,6 +169,7 @@ void testFromPanel() {
     expect(0, 0, 0);
     usePanel = false;
     remote = Remote{};
+    input = Input{{}, true, true, Action::None};
     logLines.clear();
 }
 
@@ -189,7 +199,7 @@ void testWired() {
     joystick({0, 0, -255});
     expect(0, -80, 0);
     joystick({-51, 153, -255});
-    expect(32, -80, 64);
+    expect(25, -80, 43);
     joystick({0, -255, 255});
     expect(-80, 80, -80);
     joystick({255, 255, 255});
@@ -205,10 +215,10 @@ void testWired() {
     pump(50, Action::Speed);
     assert(remote.speedLimit() == 255);
     joystick({30, 100, 0});
-    expect(130, 0, 70);
-    assert(sent("MIXCFG,100") && sent("MOVE,MIX,100,-30"));
+    expect(77, 0, 45);
+    assert(sent("MIXCFG,100") && sent("MOVE,MIX,61,-16"));
     joystick({30, 100, 130});
-    expect(130, 130, 70);
+    expect(77, 130, 45);
     // Cross every combination of signs, zero channels and full strokes.
     // Check the peer's physical PWM pins after each convergence, including
     // changes in input while a previous command is still being processed.
@@ -217,17 +227,116 @@ void testWired() {
         const auto axis = [&]() { return int(rng() % 7) * 85 - 255; };
         joystick({axis(), axis(), axis()}, 5 * (1 + rng() % 7));
         const Axes sticks{axis(), axis(), axis()};
-        joystick(sticks, 400);
+        joystick(sticks, 750);
         assert(remote.armed());
         const auto m = mix(sticks, 255).motors;
         expect(m[0], m[1], m[2]);
         logLines.clear();
     }
     joystick({30, 100, 130});
-    input.link = Link::Radio;
-    pump(650);
+    pump(300, Action::KeyB);
+    assert(remote.port() == Link::Wired && !remote.armed());
+    expect(0, 0, 0);
+    pump(650, Action::KeyB);
     expect(0, 0, 0);
     assert(remote.port() == Link::Radio && !remote.armed() && remote.speedLimit() == 80);
+}
+
+// Use real button debounce, the complete remote and both board UARTs.
+void testPages() {
+    usePanel = true;
+    const Axes center{2000, 2000, 2000};
+    raw = {center, false, false, false, false};
+    const Calibration cal{{{3900, 2000, 100}, {100, 2000, 3900}, {100, 2000, 3900}}};
+    panel.begin(now, raw, cal);
+    remote.enableTelemetry();
+    pump(1300);
+    auto press = [](bool &key, unsigned duration = 55) {
+        key = true;
+        pump(duration);
+        key = false;
+        pump(65);
+    };
+    assert(remote.health() == Health::Ready && remote.port() == Link::Wired);
+    logLines.clear();
+    press(raw.stop);
+    assert(remote.zeroMask() == 7 && remote.notice(now) == Notice::Zeroed);
+    assert(!sent("ZERO,DEPTH") && !sent("ESTOP") && !remote.armed());
+    press(raw.func, 1995);  // Cancel a near-complete hold. No gear or page change.
+    assert(remote.page() == Page::Info && remote.speedLimit() == 80);
+    press(raw.a);
+    assert(remote.armed());
+    raw.adc[1] = 3900;
+    pump(400);
+    expect(80, 0, 80);
+    press(raw.func, 4500);  // Stop, verify LINK/STATUS, then change exactly once.
+    assert(remote.page() == Page::Test && !remote.armed());
+    assert(sent("MOVE,STOP") && sent("LINK") && sent("STATUS"));
+    expect(0, 0, 0);
+    logLines.clear();
+    press(raw.a);
+    press(raw.b);
+    press(raw.stop);
+    press(raw.func);
+    assert((remote.keyCounts() == std::array<unsigned, 4>{1, 1, 1, 1}));
+    assert(remote.port() == Link::Wired && input.sticks[1] == 255);
+    press(raw.func, 2100);
+    assert(remote.page() == Page::Direction && remote.selectedMotor() == 0);
+    press(raw.a);
+    assert(!remote.directionMask() && remote.notice(now) == Notice::Center);
+    raw.adc = center;
+    pump(500);
+    press(raw.a, 900);  // No autorepeat.
+    assert(remote.directionMask() == 1);
+    remote.directionSaved(true, now);
+    press(raw.b);
+    assert(remote.selectedMotor() == 1);
+    press(raw.a);
+    assert(remote.directionMask() == 3);
+    remote.directionSaved(false, now);
+    assert(remote.directionMask() == 1 && remote.notice(now) == Notice::SaveFailed);
+    press(raw.b);
+    assert(remote.selectedMotor() == 2);
+    press(raw.b);
+    assert(remote.selectedMotor() == 0);
+    assert(logLines.empty());  // Includes the entire diagnostic and setup interval.
+    press(raw.func, 2050);
+    pump(500);
+    assert(remote.page() == Page::Info && !remote.armed() && remote.health() == Health::Ready);
+    assert(remote.telemetry().depthRelative && remote.telemetry().imuRelative);
+    press(raw.a);
+    raw.adc[1] = 3900;
+    pump(400);
+    expect(-80, 0, 80);  // Only M1 was reversed.
+    press(raw.b);
+    expect(0, 0, 0);
+    assert(remote.port() == Link::Wired && !remote.armed());
+    raw.adc = center;
+    pump(500);
+    press(raw.b, 500);
+    assert(remote.port() == Link::Radio && !remote.armed());
+    assert(!remote.telemetry().imuRelative && !remote.telemetry().depthRelative);
+    press(raw.b);
+    assert(remote.port() == Link::Wired && !remote.armed());
+    pump(400);
+    raw.stop = true;
+    pump(5);
+    raw.a = true;  // Chord with STOP first must also lock immediately.
+    pump(5);
+    assert(sent("ESTOP") && !remote.armed());
+    raw.stop = raw.a = false;
+    pump(300);
+    assert(remote.health() == Health::Locked);
+    raw.func = true;
+    pump(60);
+    press(raw.a, 2100);
+    raw.func = false;
+    pump(300);
+    assert(remote.health() == Health::Ready && !remote.armed());
+    usePanel = false;
+    remote = Remote{};
+    input = Input{{}, true, true, Action::None};
+    logLines.clear();
 }
 
 void testWireless() {
@@ -236,10 +345,10 @@ void testWireless() {
     pump(100, Action::Arm);
     logLines.clear();
     joystick({51, 153, 255}, 1750);
-    expect(64, 80, 32);
+    expect(43, 80, 25);
     assert(sent("M2,ON") && sent("STATUS"));
     joystick({51, 153, -255}, 1200);
-    expect(64, -80, 32);
+    expect(43, -80, 25);
     joystick({0, 0, -255}, 600);
     expect(0, -80, 0);
     // Emergency must be transmitted before the in-flight MOVE reply.
@@ -255,7 +364,9 @@ void testWireless() {
     pump(50, Action::Arm);
     dropRadioReply = true;
     joystick({0, -255, 0}, 300);
-    expect(-80, 0, -80);
+    // Loss after the initial low-power acceleration step must not
+    // cause a second higher command to be transmitted without its ACK.
+    expect(-5, 0, -5);
     pump(900);
     expect(0, 0, 0);
     assert(!remote.armed() && remote.stopping());
@@ -265,13 +376,22 @@ void testWireless() {
     assert(!remote.armed() && !remote.stopping());
     joystick({}, 600);
     logLines.clear();
-    pump(3500, Action::Zero);
-    assert(sent("ZERO,DEPTH") && sent("SENS,DEPTH") && remote.zero() == ZeroResult::Success);
-    assert(remote.telemetry().zeroed && remote.telemetry().depth.value == 0);
+    pump(2500);
+    assert(sent("SENS,IMU") && remote.telemetry().yaw.fresh(now));
+    input.taps[0] = true;
+    pump(5);
+    input.taps[0] = false;
+    assert(remote.zeroMask() == 7 && remote.notice(now) == Notice::Zeroed);
+    assert(!sent("ZERO,DEPTH") && !sensors->snapshot().surfaceZeroed);
+    assert(remote.telemetry().depth.value == 0 && remote.telemetry().range.value == 0);
+    assert(remote.telemetry().yaw.value == 0);
     depthFail = true;
-    pump(2000, Action::Zero);
-    assert(remote.zero() == ZeroResult::Failed && sensors->snapshot().surfaceZeroed);
-    assert(!remote.telemetry().depth.valid);
+    pump(2500);
+    input.taps[0] = true;
+    pump(5);
+    input.taps[0] = false;
+    assert(remote.zeroMask() == 6 && remote.telemetry().depthRelative);
+    assert(!remote.telemetry().depth.valid && !sent("ZERO,DEPTH"));
     expect(0, 0, 0);
 }
 
@@ -329,6 +449,7 @@ void startSensors(SensorReadings &readings) {
 int main() {
     setup();
     testFromPanel();
+    testPages();
     testWired();
     testWireless();
     testOwnership();

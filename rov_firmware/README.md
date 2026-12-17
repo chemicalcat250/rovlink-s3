@@ -1,6 +1,6 @@
 # 水下机器人 ESP32-S3-N16R8 集成固件
 
-固件控制三台推进器，并采集姿态、水压、水温、相对深度和超声距离。LoRa 与 RS485 共用同一套[串口协议](PROTOCOL.md)，可接入[V3.3 手持遥控器](../remote_controller/README.md)和[综合遥测测试页](../rov_web_tests/telemetry.html)。
+固件控制三台推进器，并采集姿态、水压、水温、相对深度和超声距离。LoRa 与 RS485 共用同一套[串口协议](PROTOCOL.md)，可接入[手持遥控器 V2](../remote_controller/README.md)和[综合遥测测试页](../rov_web_tests/telemetry.html)。
 
 **通信中断后，推进器会保持最后一次输出，控制权仍属于原链路。** 结束测试前发送 `MOVE,STOP`，收到 `OK,MOTION,STOP` 后再断开。若原链路已中断，可用另一条链路发出 `ESTOP` 并确认回包。
 

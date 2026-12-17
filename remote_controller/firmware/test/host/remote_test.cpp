@@ -11,7 +11,7 @@ using namespace rc;
 namespace {
 static_assert(board::kAdc[0] == 2 && board::kAdc[1] == 1 && board::kAdc[2] == 4);
 static_assert(board::kStop == 17 && board::kB == 7 && board::kFunc == 18 && board::kA == 15);
-static_assert(board::kLed == 5 && board::kMode == 16);
+static_assert(board::kLed == 5);
 static_assert(board::kWiredRx == 44 && board::kWiredTx == 43);
 static_assert(board::kRadioRx == 47 && board::kRadioTx == 21 && board::kBaud == 115200);
 
@@ -78,20 +78,16 @@ void testPanel() {
     raw.a = false;
     step(30);
     raw.a = true;
-    assert(step(200) == Action::Arm);
+    assert(step(200) == Action::KeyA);
     assert(step(200) == Action::None);
     raw.a = false;
-    raw.radio = true;
-    step(20);
-    assert(in.link == Link::Wired);
-    step(50);
-    assert(in.link == Link::Radio);
+    step(60);
     raw.func = true;
     step(60);
     raw.func = false;
     assert(step(60) == Action::Speed);
     raw.func = true;
-    assert(step(2400) == Action::Zero);
+    assert(step(2400) == Action::NextPage);
     raw.func = false;
     assert(step(60) == Action::None);
     raw.func = true;
@@ -107,7 +103,7 @@ void testPanel() {
     raw.stop = raw.a = raw.func = false;
     step(100);
     raw.b = true;
-    assert(step(150) == Action::Stop);
+    assert(step(150) == Action::KeyB);
     raw.b = false;
     raw.adc[0] = 200;
     step(50);
@@ -138,7 +134,7 @@ void testPanel() {
 
 void testLeftXMigration() {
     const Calibration previous{{{1, 2014, 4094}, {1, 1977, 4094}, {1, 1887, 4094}}};
-    Sample raw{{2014, 1977, 1887}, false, false, false, false, false};
+    Sample raw{{2014, 1977, 1887}, false, false, false, false};
     Panel panel;
     const bool corrected = panel.begin(0, raw, previous);
     assert(corrected && Remote(raw, corrected).selfTest());
@@ -182,7 +178,7 @@ void testDrive() {
     Command c;
     auto t = mix({-100, 155, 100}, 255);
     assert(d.plan(t, c) && std::string(c.text) == "MIXCFG,100");
-    assert(d.plan(t, c) && std::string(c.text) == "MOVE,MIX,155,100");
+    assert(d.plan(t, c) && std::string(c.text) == "MOVE,MIX,111,61");
     assert(d.plan(t, c) && std::string(c.text) == "M2,DIR,F");
     assert(d.plan(t, c) && std::string(c.text) == "M2,SPD,100");
     t = mix({-100, 155, -80}, 255);
@@ -210,8 +206,8 @@ void testDrive() {
 const char *idle = "STATUS,M1,OFF,230,R;M2,OFF,40,F;M4,OFF,0,F;ESTOP,0\n";
 
 struct Rig {
-    Remote remote;
-    Input in{Link::Radio, {}, true, true, Action::None};
+    Remote remote{Link::Radio};
+    Input in{{}, true, true, Action::None};
     uint32_t now = UINT32_MAX - 90;
     std::string tick(unsigned ms = 0, Action action = Action::None) {
         in.action = action;
@@ -225,7 +221,7 @@ struct Rig {
     void connect() {
         assert(tick() == "HELLO");
         rx("boot chatter\nACK,HELLO\n", Link::Wired);
-        rx(std::string(256, 'x') + "ACK,HELLO\n");
+        rx(std::string(257, 'x') + "ACK,HELLO\n");
         rx(std::string("A\0CK,HELLO\n", 11) + "ACK,HEL\rLO\nACK,HE");
         assert(tick(40).empty());
         rx("LLO\r\n");
@@ -238,7 +234,7 @@ struct Rig {
         assert(remote.health() == Health::Ready);
         assert(tick(30, Action::Arm).empty() && remote.armed());
         in.sticks = {0, 255, 0};
-        assert(tick() == "MOVE,FWD,80");
+        assert(tick() == "MOVE,FWD,5");
     }
 };
 
@@ -251,11 +247,10 @@ void testOffline() {
     assert(r.tick(5, Action::Save).empty() && r.remote.selfTest());
     r.in.valid = true;
     for (Link port : {Link::Radio, Link::Wired, Link::Radio}) {
-        r.in.link = port;
-        for (Action action : {Action::Arm, Action::Speed, Action::Zero, Action::Stop,
+        for (Action action : {Action::Arm, Action::Speed, Action::KeyB, Action::Stop,
                               Action::Emergency, Action::Reset, Action::Arm}) {
             r.in.sticks = {};
-            assert(r.tick(5000, action).empty() && r.remote.port() == port);
+            assert(r.tick(5000, action).empty() && r.remote.port() == Link::Radio);
             r.rx("ACK,HELLO\nLINK,NONE,READY\n" + std::string(idle), port);
             r.in.sticks = {255, -255, 255};
             assert(r.tick(50).empty() && r.remote.selfTest());
@@ -304,21 +299,11 @@ void testWaitingInterrupted() {
         Rig stop;
         stop.in.aDown = true;
         assert(stop.tick() == "HELLO");
-        stop.in.otherKey = true;
         assert(stop.tick(2000, action) == (action == Action::Stop ? "MOVE,STOP" : "ESTOP"));
-        stop.in.otherKey = false;
         stop.tick(2100);
         assert(!stop.remote.selfTest() && stop.remote.stopping());
     }
 
-    Rig chord;
-    chord.in.aDown = true;
-    chord.tick();
-    chord.in.otherKey = true;
-    chord.tick(1500);
-    chord.in.otherKey = false;
-    chord.tick(2100);
-    assert(!chord.remote.selfTest() && !chord.remote.armed());
 }
 
 void testLossAndPreemption() {
@@ -327,7 +312,7 @@ void testLossAndPreemption() {
     r.rx("OK,MOTION,FWD,81\n");
     assert(r.tick(100).empty());
     assert(r.tick(750) == "MOVE,STOP" && !r.remote.armed());
-    r.rx("OK,MOTION,FWD,80\nOK,M1,OFF\nERR,BUSY\n");
+    r.rx("OK,MOTION,FWD,5\nOK,M1,OFF\nERR,BUSY\n");
     assert(r.remote.stopping() && r.tick(850) == "MOVE,STOP");
     assert(r.tick(1, Action::Emergency) == "ESTOP");
     r.rx("OK,MOTION,STOP\n");
@@ -346,9 +331,9 @@ void testLossAndPreemption() {
 
     Rig change;
     change.connect();
-    change.in.link = Link::Wired;
-    assert(change.tick(5) == "MOVE,STOP" && change.remote.port() == Link::Radio);
-    assert(change.tick(850) == "MOVE,STOP" && change.remote.port() == Link::Wired);
+    assert(change.tick(5, Action::KeyB) == "MOVE,STOP" && change.remote.port() == Link::Radio);
+    assert(change.tick(850) == "MOVE,STOP" && change.remote.port() == Link::Radio);
+    assert(change.tick(5, Action::KeyB) == "MOVE,STOP" && change.remote.port() == Link::Wired);
     change.rx("OK,MOTION,STOP\n");
     assert(change.remote.stopping());
     change.rx("OK,MOTION,STOP\n", Link::Wired);
@@ -358,7 +343,7 @@ void testLossAndPreemption() {
     release.connect();
     release.in.sticks = {};
     assert(release.tick(5) == "MOVE,STOP");
-    release.rx("OK,MOTION,FWD,80\nOK,MOTION,STOP\n");
+    release.rx("OK,MOTION,FWD,5\nOK,MOTION,STOP\n");
     assert(release.tick(30) == "LINK");
     release.rx("LINK,NONE,READY\n");
     assert(release.tick(30) == "STATUS");
@@ -379,10 +364,69 @@ void testLossAndPreemption() {
 
     Rig late;
     late.connect();
-    late.rx("OK,MOTION,FWD,80\n");
+    late.rx("OK,MOTION,FWD,5\n");
     assert(late.tick(800) == "STATUS");
     late.rx(idle);  // Other controller stopped while the stick was held.
     assert(!late.remote.armed() && late.tick(30) == "HELLO");
+}
+
+void testDelayedPollAndPageInterlock() {
+    Rig r;
+    r.remote.enableTelemetry();
+    assert(r.tick() == "HELLO");
+    assert(r.tick(55, Action::KeyB) == "HELLO" && r.remote.port() == Link::Wired);
+    r.rx("ACK,HELLO\n");  // A reply on the abandoned link cannot complete the handshake.
+    assert(r.tick(30).empty() && r.remote.health() == Health::Connecting);
+    assert(r.tick(55, Action::KeyB) == "HELLO" && r.remote.port() == Link::Radio);
+    r.rx("ACK,HELLO\n");
+    assert(r.tick(30) == "LINK");
+    r.rx("LINK,NONE,READY\n");
+    assert(r.tick(30) == "STATUS");
+    r.rx(idle);
+    assert(r.tick(30, Action::KeyA).empty() && r.remote.armed());
+    assert(r.tick(220) == "SENS,DEPTH");
+    r.in.sticks = {0, 255, 0};
+    for (int n = 0; n < 30; ++n) assert(r.tick(5).empty());
+    r.rx("SENS,DEPTH,0,5,111,22,1,101,0,IDLE\n");
+    assert(r.tick(30) == "MOVE,FWD,5");  // No ramp accumulation during a slow poll.
+    assert(r.tick(5, Action::NextPage) == "MOVE,STOP");
+    assert(!r.remote.armed() && !r.remote.selfTest());
+    r.rx("OK,MOTION,FWD,5\n");
+    assert(r.tick(850) == "MOVE,STOP" && !r.remote.selfTest());
+    r.rx("OK,MOTION,STOP\n");
+    assert(r.tick(30) == "LINK" && !r.remote.selfTest());
+    assert(r.tick(2000, Action::NextPage).empty() && !r.remote.selfTest());
+    r.rx("LINK,NONE,READY\n");
+    assert(r.tick(30) == "STATUS" && !r.remote.selfTest());
+    r.rx(idle);
+    assert(r.tick(5).empty() && r.remote.selfTest());
+}
+
+void testMissingRange() {
+    Rig r;
+    r.now = 0;
+    r.remote.enableTelemetry();
+    assert(r.tick() == "HELLO");
+    r.rx("ACK,HELLO\n");
+    assert(r.tick(30) == "LINK");
+    r.rx("LINK,NONE,READY\n");
+    assert(r.tick(30) == "STATUS");
+    r.rx(idle);
+    assert(r.tick(300) == "SENS,DEPTH");
+    r.rx("SENS,DEPTH,0,20,111,22,1,101,0,IDLE\n");
+    assert(r.tick(300) == "SENS,RANGE");
+    r.rx("ERR,UNKNOWN_SENSOR\n");
+    assert(r.tick(300) == "SENS,IMU");
+    const std::string line = "SENS,IMU,0,4,0.1234567,-0.1234567,9.812345,-0.1234567,"
+        "0.1234567,0.1234567,-32767,32767,-32767,0.1234567,0.1234567,-0.1234567,"
+        "0.1234567,0.1234567,-0.1234567,0.1234567\r\n";
+    assert(line.size() > 128);
+    r.rx(line);
+    r.in.taps[0] = true;
+    assert(r.tick(5).empty());
+    assert(r.remote.zeroMask() == 5 && r.remote.notice(r.now) == Notice::Zeroed);
+    assert(r.remote.telemetry().depth.value == 0 && r.remote.telemetry().yaw.value == 0);
+    assert(!r.remote.telemetry().rangeRelative && !r.remote.armed());
 }
 }  // namespace
 
@@ -393,5 +437,7 @@ int main() {
     testOffline();
     testWaitingInterrupted();
     testLossAndPreemption();
+    testDelayedPollAndPageInterlock();
+    testMissingRange();
     std::puts("PASS: panel, calibration, offline isolation, mixer, framing, timeouts, stop priority and handover");
 }

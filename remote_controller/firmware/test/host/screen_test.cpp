@@ -41,14 +41,13 @@ void testTelemetry() {
 
 void testStopWhilePolling() {
     for (const Action action : {Action::Emergency, Action::Stop, Action::None}) {
-        Remote rc;
-        rc.enableTelemetry();
-        Input in{Link::Radio, {}, true, true, Action::None};
+        Remote rc(Link::Radio);
+        Input in{{}, true, true, Action::None};
         uint32_t time = 0;
         auto query = [&](const char *expected, const std::string &reply) {
             const char *cmd = rc.tick(time, in);
             assert(cmd && expected == std::string(cmd));
-            for (char c : reply) rc.receive(in.link, c, time + 110);
+            for (char c : reply) rc.receive(rc.port(), c, time + 110);
             time += 140;
         };
         query("HELLO", "ACK,HELLO\n");
@@ -60,7 +59,10 @@ void testStopWhilePolling() {
         in.centered = false;
         in.sticks = {0, 255, 0};
         time += 50;
-        query("MOVE,FWD,80", "OK,MOTION,FWD,80\n");
+        query("MOVE,FWD,5", "OK,MOTION,FWD,5\n");
+        // A stopped event must preempt telemetry even with a stable stick.
+        in.sticks = {0, 29, 0};  // 5 PWM after input shaping.
+        rc.enableTelemetry();
         time += 180;
         query("SENS,DEPTH", "");
         in.action = action;
@@ -68,13 +70,13 @@ void testStopWhilePolling() {
         const char *stop = rc.tick(time, in);
         assert(stop && std::string(stop) == (action == Action::Emergency ? "ESTOP" : "MOVE,STOP"));
         for (char c : std::string("SENS,DEPTH,0,15,102,28,0.2,101,0,IDLE\n"))
-            rc.receive(in.link, c, time + 20);
+            rc.receive(rc.port(), c, time + 20);
         assert(rc.stopping() && !rc.telemetry().depth.valid);
     }
 }
 
 void testOfflineScreen() {
-    Sample raw{{2000, 2000, 2000}, false, false, false, false, false};
+    Sample raw{{2000, 2000, 2000}, false, false, false, false};
     Panel panel;
     panel.begin(0, raw, {});
     Remote remote;
@@ -105,11 +107,11 @@ void testOfflineScreen() {
     assert(s.selfTest && s.stage == Stage::Ready && s.centered && !s.armed);
     assert(s.link == Link::Wired && s.keys == Keys{} && s.sticks == Axes{});
     save("test-center", s);
-    raw.radio = raw.stop = raw.func = true;
+    raw.stop = raw.func = true;
     raw.adc = {0, 0, 2000};
     step(200);
     s = snapshot(remote, panel, raw, in, t);
-    assert(s.link == Link::Radio && (s.keys == Keys{true, false, true, false}));
+    assert(s.link == Link::Wired && (s.keys == Keys{true, false, true, false}));
     assert((s.sticks == Axes{255, -255, 0}) && !s.armed && !s.stopping);
     save("selftest", s);
     raw.stop = raw.func = false;
@@ -124,7 +126,7 @@ void testOfflineScreen() {
 
 void testWaitingHold() {
     const Calibration saved{{{4094, 2014, 1}, {1, 1977, 4094}, {1, 1887, 4094}}};
-    Sample raw{{2014, 1977, 1887}, true, false, false, false, false};
+    Sample raw{{2014, 1977, 1887}, false, false, false, false};
     Panel panel;
     Remote remote;
     uint32_t t = UINT32_MAX - 3500;
@@ -140,24 +142,23 @@ void testWaitingHold() {
     };
     step(900);
     assert(in.valid && !remote.selfTest());
-    raw.a = true;
+    raw.func = true;
     step(2000);  // 1995 ms since the first sample.
-    assert(!remote.selfTest() && remote.selfTestProgress(t) == 99);
-    raw.a = false;
+    assert(!remote.selfTest() && remote.pageProgress() == 99);
+    raw.func = false;
     step(60);
-    assert(remote.selfTestProgress(t) == 0);
-    raw.a = true;
-    step(100);
-    raw.radio = false;  // Changing port and a wired HELLO timeout must not restart the timer.
+    assert(remote.pageProgress() == 0);
+    raw.func = true;
+    step(100);  // HELLO timeout must not restart the timer.
     step(905);
     auto s = snapshot(remote, panel, raw, in, t);
-    assert(s.testProgress == 50 && s.link == Link::Wired && !s.selfTest);
+    assert(s.pageProgress == 50 && s.link == Link::Wired && !s.selfTest);
     save("connect-hold", s);
     step(995);
     assert(!remote.selfTest());
     step(5);
     assert(remote.selfTest() && !remote.stopping());
-    raw.a = false;
+    raw.func = false;
     step(4000);
     assert(remote.selfTest() && panel.stage() == Stage::Ready);
 }
@@ -203,8 +204,8 @@ void testScreens() {
     s.health = Health::Fault;
     frame.render(s, now);
     s.health = Health::Ready;
-    for (auto z : {ZeroResult::Pending, ZeroResult::Failed, ZeroResult::Success}) {
-        s.zero = z;
+    for (auto msg : {Notice::Zeroed, Notice::NoSample, Notice::Center}) {
+        s.notice = msg;
         frame.render(s, now);
     }
 }

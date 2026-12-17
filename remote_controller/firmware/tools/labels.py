@@ -6,24 +6,35 @@ from PIL import Image, ImageDraw, ImageFont
 
 # Names are used by Screen.cpp. Values are (pixel size, text).
 labels = {
-    "radio": (14, "LoRa"), "wired": (13, "RS485"),
+    "radio": (13, "LoRa"), "wired": (12, "RS485"),
     "low": (12, "低档"), "medium": (12, "中档"), "high": (12, "高档"),
-    "active": (15, "控制中"), "standby": (15, "待启用"),
-    "stopKey": (12, "B 停车"), "armKey": (12, "A 启用"), "center": (12, "请回中"),
-    "depth": (13, "水深"), "relative": (12, "已归零"), "uncal": (12, "未归零"),
-    "meter": (12, "m"), "celsius": (12, "°C"), "distance": (12, "测距"),
-    "m1": (10, "M1"), "m2": (10, "M2"), "m4": (10, "M4"),
-    "wait": (17, "等待连接"), "check": (13, "长按 A 2 秒自检"),
-    "selfTest": (14, "离线自检"), "localOnly": (12, "不发指令  重启退出"),
+    "active": (12, "控制中"), "standby": (12, "待机"), "center": (12, "请回中"),
+    "armKey": (12, "A 启用"), "stopKeys": (12, "A/B 停车"), "killKey": (12, "STOP 急停"),
+    "zeroKey": (12, "STOP 归零"), "linkKey": (12, "B 切链路"),
+    "toWired": (13, "B 切换到 RS485"), "toRadio": (13, "B 切换到 LoRa"),
+    "changePage": (11, "FUNC 2秒翻页"), "speedPage": (11, "FUNC 换档 · 2秒翻页"),
+    "testNext": (11, "摇杆测试"), "dirNext": (11, "电机方向"), "infoNext": (11, "实时信息"),
+    "depth": (12, "水深 m"), "distance": (12, "测距 m"),
+    "depthDiff": (12, "水深差 m"), "distanceDiff": (12, "测距差 m"),
+    "yaw": (12, "航向"), "pitch": (12, "俯仰"), "roll": (12, "横滚"),
+    "yawDiff": (12, "航向差"), "pitchDiff": (12, "俯仰差"), "rollDiff": (12, "横滚差"),
+    "temp": (11, "水温"), "celsius": (11, "°C"), "degree": (13, "°"),
+    "zeroed": (12, "已归零"), "depthName": (12, "水深"),
+    "rangeName": (12, "测距"), "imuName": (12, "姿态"),
+    "noSample": (12, "无有效读数"), "neutral": (12, "请先回中"),
+    "wait": (17, "等待连接"),
+    "selfTest": (13, "摇杆测试"), "direction": (13, "电机方向"), "local": (12, "仅设置"),
+    "m1": (14, "M1"), "m2": (14, "M2"), "m4": (14, "M4"),
+    "port": (13, "左侧"), "vertical": (13, "升降"), "starboard": (13, "右侧"),
+    "normal": (13, "正常"), "inverted": (13, "反向"),
+    "selectKey": (12, "B 选择"), "flipKey": (12, "A 换向"),
+    "saved": (12, "方向已保存"), "failed": (12, "保存失败  已还原"),
     "keyStop": (11, "STOP"), "keyB": (12, "B"), "keyFunc": (11, "FUNC"), "keyA": (12, "A"),
     "busy": (17, "控制权占用"), "handover": (12, "请先确认对端停车"),
     "fault": (17, "驱动故障"), "pwm": (12, "检查主板 PWM"),
     "stopping": (17, "停车请求"), "emergency": (17, "急停请求"),
     "pending": (13, "等待主板确认"), "locked": (18, "急停锁定"),
     "unlock": (13, "回中  FUNC+A  2秒"), "lockedCal": (12, "急停锁定  请先校准"),
-    "zero": (17, "水面归零中"), "surface": (13, "保持探头静止"),
-    "zeroOk": (17, "归零成功"), "zeroFail": (17, "归零失败"),
-    "retry": (12, "请检查水压传感器"), "updated": (13, "水面参考已更新"),
     "setup": (15, "摇杆校准"), "save": (14, "按 A 保存校准"),
     "release": (14, "松开双杆并回中"), "hold": (13, "保持回中"),
     "right": (13, "左杆向右到底再松开"), "left": (13, "左杆向左到底再松开"),
@@ -57,7 +68,7 @@ def generate(font_path):
 
     for name, (size, text) in labels.items():
         emit(name, size, text)
-    for family, size in (("tiny", 11), ("small", 13), ("compact", 19), ("large", 28)):
+    for family, size in (("tiny", 11), ("small", 13), ("compact", 19)):
         names = []
         for i, digit in enumerate("0123456789.-+"):
             name = family + str(i)

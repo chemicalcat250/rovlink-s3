@@ -12,8 +12,7 @@ constexpr uint8_t kStop = 17;
 constexpr uint8_t kB = 7;
 constexpr uint8_t kFunc = 18;
 constexpr uint8_t kA = 15;
-constexpr uint8_t kMode = 16;
-constexpr bool kHighSelectsLoRa = true;  // U4 2–1 high, 2–3 low
+// U4 (GPIO16) is unpopulated on V2. The B key selects the link.
 constexpr uint8_t kLed = 5;              // D2 active high
 constexpr uint8_t kRadioRx = 47;
 constexpr uint8_t kRadioTx = 21;

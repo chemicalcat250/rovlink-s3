@@ -6,7 +6,6 @@
 #include <cassert>
 #include <cmath>
 #include <cstdio>
-#include <cstring>
 
 namespace rc {
 
@@ -16,14 +15,19 @@ ScreenState snapshot(const Remote &remote, const Panel &panel, const Sample &raw
     s.link = remote.port();
     s.health = remote.health();
     s.stage = panel.stage();
-    s.zero = remote.zeroNotice(now);
+    s.page = remote.page();
+    s.notice = remote.notice(now);
+    s.zeroMask = remote.zeroMask();
     s.cap = remote.speedLimit();
     s.armed = remote.armed();
     s.centered = in.centered;
     s.stopping = remote.stopping();
     s.emergency = remote.emergency();
     s.selfTest = remote.selfTest();
-    s.testProgress = remote.selfTestProgress(now);
+    s.pageProgress = remote.pageProgress();
+    s.keyCounts = remote.keyCounts();
+    s.selectedMotor = remote.selectedMotor();
+    s.directionMask = remote.directionMask();
     s.sticks = in.sticks;
     s.keys = raw.keys();
     if (s.stage == Stage::Travel || s.stage == Stage::Confirm) s.endpoint = panel.nextEndpoint();
@@ -71,46 +75,76 @@ struct Painter {
         }
     }
 
-    void middle(int cy, Mask mask, Color color) {
-        label((128 - mask.w) / 2, cy, mask, color);
+    void middle(int cy, Mask mask, Color color, int cx = 64) {
+        label(cx - (mask.w + 1) / 2, cy, mask, color);
+    }
+
+    static int digitWidth(char c, const Mask *digits) {
+        if (c == '.') return digits[10].w + 2;
+        return digits == art::tiny ? 7 : digits == art::compact ? 11 : 8;
     }
 
     void number(int right, int cy, const char *text, Color color, const Mask *digits = art::small) {
-        const int advance = digits == art::tiny ? 7 : digits == art::large ? 17 :
-                            digits == art::compact ? 11 : 8;
         const char *p = text;
         while (*p) ++p;
         while (p > text) {
             const char c = *--p;
             const int index = c == '.' ? 10 : c == '-' ? 11 : c == '+' ? 12 : c - '0';
             const Mask digit = digits[index];
-            const int width = c == '.' ? digit.w + 2 : advance;
+            const int width = digitWidth(c, digits);
             right -= width;
             const int baseline = c == '.' ? (digits[0].h - digit.h) / 2 : 0;
             label(right + (width - digit.w) / 2, cy + baseline, digit, color);
         }
     }
 
-    void header(const ScreenState &s) {
-        bar(0, 0, 128, 21, panel);
-        if (s.selfTest) {
-            const bool radio = s.link == Link::Radio;
-            label(5, 10, art::selfTest, aqua);
-            const auto link = radio ? art::radio : art::wired;
-            label(123 - link.w, 10, link, white);
-            return;
-        }
-        const Color link = s.stopping || s.health == Health::Connecting ? amber : mint;
-        bar(5, 8, 5, 5, link);
-        label(15, 10, s.link == Link::Radio ? art::radio : art::wired, white);
-        const int gear = s.cap == 80 ? 1 : s.cap == 160 ? 2 : 3;
-        label(65, 10, gear == 1 ? art::low : gear == 2 ? art::medium : art::high, muted);
-        char cap[8];
-        std::snprintf(cap, sizeof(cap), "%d", s.cap);
-        number(122, 10, cap, white);
+    void centeredNumber(int cx, int cy, const char *text, Color color, const Mask *digits,
+                        bool degrees = false) {
+        int width = 0;
+        for (const char *p = text; *p; ++p) width += digitWidth(*p, digits);
+        const int right = cx + (width - (degrees ? 6 : 0)) / 2;
+        number(right, cy, text, color, digits);
+        if (degrees) label(right + 1, cy - 3, art::degree, color);
     }
 
-    enum class Icon { Alert, Waiting, Check };
+    void header(const ScreenState &s) {
+        const auto link = s.link == Link::Radio ? art::radio : art::wired;
+        bar(0, 0, 128, 18, panel);
+        if (s.stage == Stage::Ready && s.page != Page::Info && !s.stopping) {
+            const bool test = s.page == Page::Test;
+            label(4, 8, test ? art::selfTest : art::direction, white);
+            const auto tag = test ? link : art::local;
+            label(124 - tag.w, 8, tag, aqua);
+        } else {
+            const bool ready = s.health == Health::Ready && !s.stopping;
+            bar(4, 6, 5, 5, ready ? mint : amber);
+            label(12, 8, link, white);
+            label(54, 8, s.cap == 80 ? art::low : s.cap == 160 ? art::medium : art::high, muted);
+            if (!ready || s.stage != Stage::Ready) {
+                char cap[8];
+                std::snprintf(cap, sizeof(cap), "%d", s.cap);
+                number(123, 8, cap, white);
+            } else {
+                const auto status = s.armed ? art::active : s.centered ? art::standby : art::center;
+                label(124 - status.w, 8, status, s.armed ? mint : s.centered ? white : amber);
+            }
+        }
+        if (s.stage == Stage::Ready) {
+            for (unsigned i = 0; i < 3; ++i)
+                bar(i * 43, 17, 42, 2, unsigned(s.page) == i ? aqua : track);
+        }
+    }
+
+    void pageHold(const ScreenState &s) {
+        const Mask next = s.page == Page::Info ? art::testNext :
+                          s.page == Page::Test ? art::dirNext : art::infoNext;
+        bar(0, 112, 128, 16, panel);
+        label(4, 120, next, white);
+        bar(53, 118, 71, 5, track);
+        bar(53, 118, 71 * std::min(s.pageProgress, 100U) / 100, 5, aqua);
+    }
+
+    enum class Icon { Alert, Waiting };
     void notice(Color color, Mask title, Mask hint, Icon icon = Icon::Alert) {
         for (int y = -15; y <= 15; ++y) {
             for (int x = -15; x <= 15; ++x) {
@@ -120,15 +154,12 @@ struct Painter {
         }
         if (icon == Icon::Waiting) {
             for (int x : {56, 63, 70}) bar(x, 46, 3, 3, color);
-        } else if (icon == Icon::Check) {
-            for (int i = 0; i < 6; ++i) bar(55 + i, 45 + i, 3, 4, color);
-            for (int i = 0; i < 12; ++i) bar(60 + i, 50 - i, 3, 4, color);
         } else {
             bar(62, 38, 4, 11, color);
             bar(62, 52, 4, 4, color);
         }
         middle(81, title, color);
-        middle(108, hint, white);
+        middle(104, hint, white);  // Leave rows 112–127 clear for the page hold bar.
     }
 
     void calibration(const ScreenState &s) {
@@ -164,7 +195,7 @@ struct Painter {
     void selfTest(const ScreenState &s) {
         const Mask axes[] = {art::lx, art::ly, art::ry};
         for (unsigned i = 0; i < 3; ++i) {
-            const int y = 34 + 18 * i;
+            const int y = 30 + 17 * i;
             const int v = s.sticks[i];
             const Color ink = v < 0 ? amber : v > 0 ? mint : muted;
             label(5, y, axes[i], white);
@@ -177,57 +208,130 @@ struct Painter {
             number(123, y, value, ink);
         }
         const Mask keys[] = {art::keyStop, art::keyB, art::keyFunc, art::keyA};
-        constexpr int widths[] = {36, 21, 38, 21};
-        int x = 3;
+        constexpr int widths[] = {35, 24, 35, 24};
+        int x = 2;
         for (unsigned i = 0; i < 4; ++i) {
-            const Color highlight = i == 0 ? red : aqua;
-            bar(x, 84, widths[i], 20, s.keys[i] ? highlight : track);
-            label(x + (widths[i] - keys[i].w) / 2, 94, keys[i], s.keys[i] ? navy : white);
+            const int cx = x + (widths[i] + 1) / 2;
+            bar(x, 76, widths[i], 18, s.keys[i] ? aqua : track);
+            middle(85, keys[i], s.keys[i] ? navy : white, cx);
+            char count[4];
+            std::snprintf(count, sizeof(count), "%u", std::min(s.keyCounts[i], 999U));
+            centeredNumber(cx, 103, count, s.keyCounts[i] ? mint : muted, art::tiny);
             x += widths[i] + 2;
         }
-        middle(116, art::localOnly, amber);
+        bar(0, 112, 128, 16, panel);
+        middle(120, art::changePage, aqua);
+    }
+
+    void direction(const ScreenState &s) {
+        const Mask names[] = {art::port, art::vertical, art::starboard};
+        const Mask ids[] = {art::m1, art::m2, art::m4};
+        for (unsigned i = 0; i < 3; ++i) {
+            const int y = 33 + i * 25;
+            const bool selected = s.selectedMotor == i;
+            const bool reversed = s.directionMask & (1U << i);
+            if (selected) {
+                bar(0, y - 11, 128, 23, band);
+                bar(0, y - 11, 3, 23, aqua);
+            }
+            label(8, y, ids[i], selected ? aqua : muted);
+            label(36, y, names[i], white);
+            label(86, y, reversed ? art::inverted : art::normal, reversed ? amber : mint);
+        }
+        bar(0, 98, 128, 30, panel);
+        middle(105, art::selectKey, white, 32);
+        middle(105, art::flipKey, white, 96);
+        middle(120, art::changePage, aqua);
+    }
+
+    void feedback(const ScreenState &s) {
+        Mask message;
+        Color color = mint;
+        switch (s.notice) {
+        case Notice::Zeroed: {
+            // List this press only. A missing sensor can still have an older reference.
+            const Mask sensors[] = {art::depthName, art::rangeName, art::imuName};
+            int width = art::zeroed.w;
+            for (unsigned i = 0; i < 3; ++i)
+                if (s.zeroMask & (1U << i)) width += sensors[i].w + 4;
+            bar(0, 98, 128, 15, panel);
+            int x = (128 - width) / 2;
+            label(x, 105, art::zeroed, white);
+            x += art::zeroed.w;
+            for (unsigned i = 0; i < 3; ++i) {
+                if (!(s.zeroMask & (1U << i))) continue;
+                label(x + 4, 105, sensors[i], mint);
+                x += sensors[i].w + 4;
+            }
+            return;
+        }
+        case Notice::NoSample: message = art::noSample; color = amber; break;
+        case Notice::Center: message = art::neutral; color = amber; break;
+        case Notice::Saved: message = art::saved; break;
+        case Notice::SaveFailed: message = art::failed; color = red; break;
+        default: return;
+        }
+        bar(0, 98, 128, 15, panel);
+        middle(105, message, color);
     }
 
     void instruments(const ScreenState &s, uint32_t now) {
-        label(5, 33, s.armed ? art::active : art::standby, s.armed ? mint : white);
-        const auto key = s.armed ? art::stopKey : s.centered ? art::armKey : art::center;
-        label(123 - key.w, 33, key, muted);
-
         const auto &t = s.sensors;
-        const bool depthOk = t.depth.fresh(now) && std::abs(t.depth.value) < 99.99f;
-        bar(0, 45, 128, 36, band);
-        label(5, 55, art::depth, white);
-        if (depthOk) label(5, 71, t.zeroed ? art::relative : art::uncal, t.zeroed ? aqua : amber);
         char value[16];
-        if (depthOk) std::snprintf(value, sizeof(value), "%.2f", double(t.depth.value));
-        const auto digits = depthOk && std::strlen(value) > 4 ? art::compact : art::large;
-        number(108, 63, depthOk ? value : "--", white, digits);
-        label(111, 69, art::meter, aqua);
+        bar(0, 19, 128, 34, band);
+        bar(63, 23, 1, 26, track);
+        const Reading distances[] = {t.depth, t.range};
+        const bool relative[] = {t.depthRelative, t.rangeRelative};
+        const Mask units[] = {t.depthRelative ? art::depthDiff : art::depth,
+                              t.rangeRelative ? art::distanceDiff : art::distance};
+        for (int i = 0; i < 2; ++i) {
+            const auto &d = distances[i];
+            const int x = 32 + 64 * i;
+            const bool ok = d.fresh(now) && std::abs(d.value) < 99.995f;
+            middle(27, units[i], relative[i] ? mint : aqua, x);
+            if (ok) std::snprintf(value, sizeof(value), "%.2f",
+                                  std::abs(d.value) < 0.005f ? 0.0 : double(d.value));
+            centeredNumber(x, 44, ok ? value : "--", ok ? white : muted, art::compact);
+        }
 
-        const bool tempOk = t.temperature.fresh(now) && std::abs(t.temperature.value) < 99.9f;
+        const Reading angles[] = {t.yaw, t.pitch, t.roll};
+        const Mask labels[] = {t.imuRelative ? art::yawDiff : art::yaw,
+                               t.imuRelative ? art::pitchDiff : art::pitch,
+                               t.imuRelative ? art::rollDiff : art::roll};
+        for (int i = 0; i < 3; ++i) {
+            const auto &a = angles[i];
+            const int x = 21 + 43 * i;
+            const bool ok = a.fresh(now) && std::abs(a.value) <= 180.01f;
+            middle(61, labels[i], t.imuRelative ? mint : aqua, x);
+            if (ok) std::snprintf(value, sizeof(value), "%d", int(std::lround(a.value)));
+            centeredNumber(x, 76, ok ? value : "--", ok ? white : muted, art::small, ok);
+        }
+
+        const bool tempOk = t.temperature.fresh(now) && std::abs(t.temperature.value) < 99.95f;
         if (tempOk) std::snprintf(value, sizeof(value), "%.1f", double(t.temperature.value));
-        const auto tempDigits = tempOk && std::strlen(value) > 4 ? art::tiny : art::small;
-        number(36, 91, tempOk ? value : "--", white, tempDigits);
-        label(39, 91, art::celsius, muted);
-        bar(55, 85, 1, 12, track);
-        label(59, 91, art::distance, muted);
-        const bool rangeOk = t.range.fresh(now);
-        if (rangeOk) std::snprintf(value, sizeof(value), "%.2f", double(t.range.value));
-        number(113, 91, rangeOk ? value : "--", white);
-        label(115, 92, art::meter, muted);
-        bar(0, 102, 128, 26, panel);
-        const Mask ids[] = {art::m1, art::m2, art::m4};
+        label(3, 91, art::temp, muted);
+        number(59, 91, tempOk ? value : "--", white, art::tiny);
+        label(61, 91, art::celsius, muted);
+        // Compact bipolar bars show confirmed output in M1 / M2 / M4 order.
         for (unsigned i = 0; i < 3; ++i) {
-            const int x = 22 + 42 * i;
+            const int x = 83 + 17 * i;
             const int pwm = s.outputs[i];
-            const Color ink = pwm < 0 ? amber : pwm ? mint : muted;
-            label(x - 19, 111, ids[i], ink);
-            std::snprintf(value, sizeof(value), "%d", std::abs(pwm));
-            number(x + 19, 111, value, white, art::tiny);
-            bar(x - 18, 120, 37, 4, track);
-            const int w = (std::abs(pwm) * 18 + 254) / 255;
-            bar(pwm < 0 ? x - w : x + 1, 120, w, 4, ink);
-            bar(x, 119, 1, 6, muted);
+            const int width = (std::abs(pwm) * 7 + 254) / 255;
+            bar(x - 7, 89, 15, 4, track);
+            bar(pwm < 0 ? x - width : x + 1, 89, width, 4, pwm < 0 ? amber : mint);
+            bar(x, 87, 1, 8, muted);
+        }
+
+        bar(0, 98, 128, 30, panel);
+        if (s.armed) {
+            label(4, 105, art::killKey, red);
+            label(76, 105, art::stopKeys, white);
+            middle(120, art::speedPage, aqua);
+        } else {
+            label(5, 105, art::zeroKey, white);
+            label(123 - art::linkKey.w, 105, art::linkKey, white);
+            label(5, 120, art::changePage, aqua);
+            label(89, 120, art::armKey, s.centered ? mint : muted);
         }
     }
 };
@@ -239,20 +343,22 @@ void Screen::render(const ScreenState &s, uint32_t now) {
     p.header(s);
     if (s.stopping) p.notice(s.emergency ? red : amber, s.emergency ? art::emergency : art::stopping, art::pending);
     else if (s.stage != Stage::Ready) p.calibration(s);
-    else if (s.health == Health::Locked) p.notice(red, art::locked, art::unlock);
-    else if (s.health == Health::Fault) p.notice(red, art::fault, art::pwm);
-    else if (s.health == Health::Busy) p.notice(amber, art::busy, art::handover);
-    else if (s.zero == ZeroResult::Pending) p.notice(aqua, art::zero, art::surface, Painter::Icon::Waiting);
-    else if (s.zero == ZeroResult::Failed) p.notice(red, art::zeroFail, art::retry);
-    else if (s.zero == ZeroResult::Success) p.notice(mint, art::zeroOk, art::updated, Painter::Icon::Check);
+    else if (s.page == Page::Info && s.health == Health::Locked) p.notice(red, art::locked, art::unlock);
     else if (s.saveFailed) p.notice(amber, art::ram, art::hold);
-    else if (s.selfTest) p.selfTest(s);
+    else if (s.page == Page::Test) p.selfTest(s);
+    else if (s.page == Page::Direction) {
+        p.direction(s);
+        p.feedback(s);
+    } else if (s.health == Health::Fault) p.notice(red, art::fault, art::pwm);
+    else if (s.health == Health::Busy) p.notice(amber, art::busy, art::handover);
     else if (s.health == Health::Connecting) {
-        p.notice(amber, art::wait, art::check, Painter::Icon::Waiting);
-        if (s.testProgress) {
-            p.bar(14, 120, 100, 3, track);
-            p.bar(14, 120, std::min(s.testProgress, 100U), 3, aqua);
-        }
-    } else p.instruments(s, now);
+        p.notice(amber, art::wait, s.link == Link::Radio ? art::toWired : art::toRadio,
+                 Painter::Icon::Waiting);
+        p.middle(121, art::changePage, aqua);
+    } else {
+        p.instruments(s, now);
+        if (!s.armed) p.feedback(s);
+    }
+    if (s.pageProgress && !s.stopping && s.stage == Stage::Ready) p.pageHold(s);
 }
 }  // namespace rc

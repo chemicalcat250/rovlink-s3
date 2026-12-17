@@ -28,8 +28,11 @@ def main():
         run(cxx, "-std=c++17", *common, *sources, f"test/host/{name}.cpp", *extra, "-o", exe)
         run(exe)
 
+    test("mix_test")
+    test("telemetry_test")
     test("remote_test")
     test("screen_test", "src/Screen.cpp")
+    test("pages_test", "src/Screen.cpp")
     if not options.unit:
         if not (peer / "src/main.cpp").exists():
             parser.error(f"Missing {peer}. Use --unit for standalone tests.")

@@ -5,8 +5,6 @@
 namespace rc {
 namespace {
 constexpr int kLimits[] = {80, 160, 255};
-constexpr uint32_t kZeroTimeoutMs = 8000;
-constexpr uint32_t kSelfTestMs = 2000;
 
 bool equal(const char *a, const char *b) { return std::strcmp(a, b) == 0; }
 
@@ -49,33 +47,23 @@ bool parseStatus(const char *p, Axes &outputs, bool &locked) {
     return locked || equal(p, "ESTOP,0");
 }
 
-ZeroResult parseDepth(const char *p) {
-    if (!take(p, "SENS,DEPTH,")) return ZeroResult::None;
-    // Skip status, age, pressure, temperature, depth and reference. Empty
-    // readings are legal. A failed zero can retain an earlier zeroed=1.
-    for (int i = 0; i < 6; ++i) {
-        p = std::strchr(p, ',');
-        if (!p) return ZeroResult::None;
-        ++p;
-    }
-    if (equal(p, "1,OK")) return ZeroResult::Success;
-    if (equal(p, "0,FAILED") || equal(p, "1,FAILED")) return ZeroResult::Failed;
-    if (equal(p, "0,BUSY") || equal(p, "1,BUSY")) return ZeroResult::Pending;
-    return ZeroResult::None;
-}
 }  // namespace
 
 int Remote::speedLimit() const { return kLimits[gear_]; }
 bool Remote::stopping() const { return op_ == Op::Stop || op_ == Op::Emergency; }
 
-void Remote::reconnect(uint32_t now) {
+void Remote::reconnect(uint32_t now, bool clearSensors) {
     op_ = Op::Hello;
-    requested_ = Op::Idle;
+    resetRequested_ = false;
     waiting_ = armed_ = claimed_ = false;
     drive_ = Drive{};
-    telemetry_ = {};
-    unsupported_ = false;
-    nextRange_ = false;
+    slew_ = Slew{};
+    if (clearSensors) {
+        telemetry_ = {};
+        zeroMask_ = 0;
+        notice_ = Notice::None;
+    }
+    unsupported_ = nextPoll_ = 0;
     lastPoll_ = now;
     gear_ = 0;
     showGear_ = false;
@@ -84,19 +72,21 @@ void Remote::reconnect(uint32_t now) {
     gapMs_ = 0;
     used_ = 0;
     discard_ = false;
-    if (zero_ == ZeroResult::Pending) finishZero(now, false);
 }
 
 void Remote::priority(Op stop) {
     if (op_ == Op::Emergency || op_ == stop) return;
-    if (stop == Op::Emergency) gear_ = 0;
+    slew_ = Slew{};
+    if (stop == Op::Emergency) {
+        gear_ = 0;
+        pendingTest_ = false;
+    }
     op_ = stop;
-    requested_ = Op::Idle;
+    resetRequested_ = false;
     waiting_ = false;
     gapMs_ = 0;
     health_ = Health::Connecting;
     showGear_ = false;
-    zero_ = ZeroResult::None;
 }
 
 void Remote::fail(uint32_t now) {
@@ -111,18 +101,22 @@ void Remote::fail(uint32_t now) {
     }
 }
 
-void Remote::finishZero(uint32_t now, bool ok) {
-    zero_ = ok ? ZeroResult::Success : ZeroResult::Failed;
-    zeroAt_ = now;
-}
-
 void Remote::onLine(const char *p, uint32_t now) {
     if (!waiting_) return;
     // A delayed OK/ERR for a preempted request cannot end a stop.
     if (!stopping() && std::strncmp(p, "ERR,", 4) == 0) {
         if (polling() && std::strncmp(p, "ERR,UNKNOWN_", 12) == 0) {
-            unsupported_ = true;  // Keep manual control. Retry sensors on reconnect.
-            telemetry_ = {};
+            // Skip only the rejected query until the next handshake.
+            if (op_ == Op::PollDepth) {
+                unsupported_ |= 1;
+                telemetry_.depth = telemetry_.temperature = {};
+            } else if (op_ == Op::PollRange) {
+                unsupported_ |= 2;
+                telemetry_.range = {};
+            } else {
+                unsupported_ |= 4;
+                telemetry_.roll = telemetry_.pitch = telemetry_.yaw = {};
+            }
             waiting_ = false;
             op_ = Op::Idle;
             lastReply_ = now;
@@ -190,11 +184,6 @@ void Remote::onLine(const char *p, uint32_t now) {
         health_ = Health::Connecting;
         next = Op::LinkInfo;
         break;
-    case Op::Zero:
-        if (!equal(p, command_.expected)) return;
-        telemetry_.depth = {};
-        next = Op::Depth;
-        break;
     case Op::PollDepth:
         if (std::strncmp(p, "SENS,DEPTH,", 11)) return;
         telemetry_.readDepth(p, sentAt_);
@@ -203,28 +192,21 @@ void Remote::onLine(const char *p, uint32_t now) {
         if (std::strncmp(p, "SENS,RANGE,", 11)) return;
         telemetry_.readRange(p, sentAt_);
         break;
-    case Op::Depth: {
-        const auto result = parseDepth(p);
-        if (result == ZeroResult::None) return;
-        telemetry_.readDepth(p, sentAt_);
-        if (result == ZeroResult::Pending) next = Op::Depth;
-        else {
-            finishZero(now, result == ZeroResult::Success);
-            next = Op::LinkInfo;
-        }
+    case Op::PollImu:
+        if (std::strncmp(p, "SENS,IMU,", 9)) return;
+        telemetry_.readImu(p, sentAt_);
         break;
-    }
     case Op::Idle: return;
     }
     peerSeen_ = true;  // Sticky across timeouts and changes of port.
     op_ = next;
     waiting_ = false;
     lastReply_ = now;
-    gapMs_ = next == Op::Depth ? 250 : (port_ == Link::Radio ? 30 : 12);
+    gapMs_ = port_ == Link::Radio ? 30 : 12;
 }
 
 const char *Remote::receive(Link port, uint8_t byte, uint32_t now) {
-    if (selfTest_ || port != port_) return nullptr;
+    if (page_ != Page::Info || port != port_) return nullptr;
     if (byte != '\n') {
         if (used_ == sizeof(line_) - 1 || (byte != '\r' && (byte < 32 || byte > 126))
             || (used_ && line_[used_ - 1] == '\r')) discard_ = true;
@@ -241,60 +223,122 @@ const char *Remote::receive(Link port, uint8_t byte, uint32_t now) {
     return line_;
 }
 
-unsigned Remote::selfTestProgress(uint32_t now) const {
-    return aPress_ == APress::Testing ? (now - testStarted_) * 100 / kSelfTestMs : 0;
+void Remote::enter(Page next, uint32_t now) {
+    page_ = next;
+    pageProgress_ = 0;
+    pendingTest_ = false;
+    notice_ = Notice::None;
+    keyCounts_ = {};
+    // Discard the in-flight read and any partial line. Fresh LINK and STATUS
+    // are mandatory on return, but keep local reference points on this link.
+    reconnect(now, false);
 }
 
-void Remote::checkSelfTest(uint32_t now, const Input &in) {
-    if (!in.aDown) {
-        aPress_ = APress::Up;
-        return;
+void Remote::directionSaved(bool ok, uint32_t now) {
+    if (!ok) directions_ ^= 1U << selected_;  // Never drive with an unsaved change.
+    show(ok ? Notice::Saved : Notice::SaveFailed, now);
+}
+
+bool Remote::handlePage(uint32_t now, const Input &in) {
+    pageProgress_ = in.pageProgress;
+    if (in.action == Action::Save && !peerSeen_ && op_ == Op::Hello)
+        enter(Page::Test, now);
+
+    if (page_ != Page::Info) {
+        if (in.valid && in.action == Action::NextPage) {
+            enter(selfTest() ? Page::Direction : Page::Info, now);
+        } else if (selfTest()) {
+            for (unsigned i = 0; i < in.taps.size(); ++i)
+                if (in.taps[i]) keyCounts_[i] = (keyCounts_[i] + 1) % 1000;
+        } else if (in.valid && in.action == Action::KeyB) {
+            selected_ = (selected_ + 1) % 3;
+            notice_ = Notice::None;
+        } else if (in.valid && in.action == Action::KeyA) {
+            if (in.centered) directions_ ^= 1U << selected_;
+            else show(Notice::Center, now);
+        }
+        return true;  // No control, polling or reset traffic on either bench page.
     }
-    // Count across HELLO retries and port changes, but only for a press
-    // that started on the waiting screen. Stop requests always win.
-    const bool eligible = in.valid && !in.otherKey && health_ == Health::Connecting
-        && !armed_ && !claimed_ && !stopping() && zeroNotice(now) == ZeroResult::None
-        && in.action != Action::Stop && in.action != Action::Emergency;
-    if (aPress_ == APress::Up) {
-        aPress_ = eligible ? APress::Testing : APress::Normal;
-        testStarted_ = now;
+
+    if (in.action == Action::KeyStop || in.action == Action::Emergency) {
+        pendingTest_ = false;
+        return false;
     }
-    if (aPress_ != APress::Testing) return;
-    if (!eligible) {
-        aPress_ = APress::Cancelled;
-    } else if (now - testStarted_ >= kSelfTestMs) {
-        selfTest_ = true;
-        aPress_ = APress::Up;
-        waiting_ = false;
+    if (in.valid && in.action == Action::NextPage && !stopping() && !pendingTest_) {
+        armed_ = false;
+        if (claimed_) {
+            pendingTest_ = true;
+            priority(Op::Stop);
+        } else {
+            enter(Page::Test, now);
+            return true;
+        }
     }
+    // A sent STOP alone is insufficient. Wait for a fresh free LINK and
+    // all three OFF outputs before leaving the communications loop.
+    if (pendingTest_ && !stopping() && health_ == Health::Ready && !claimed_) {
+        enter(Page::Test, now);
+        return true;
+    }
+    if (health_ == Health::Locked || health_ == Health::Fault || health_ == Health::Busy)
+        pendingTest_ = false;
+    return false;
 }
 
 void Remote::action(uint32_t now, const Input &in) {
-    if (in.action == Action::Emergency || in.action == Action::Stop) {
+    if (!in.aDown) blockArm_ = false;
+    else if (health_ != Health::Ready || !in.valid || !in.centered || stopping())
+        blockArm_ = true;
+
+    const bool idle = health_ == Health::Ready && !armed_ && !claimed_ && !stopping() && !pendingTest_;
+    const bool freshStatus = now - lastStatus_ < 1500;
+    if (in.action == Action::Emergency || (in.action == Action::KeyStop && !idle) ||
+        (in.stopDown && health_ == Health::Busy)) {
         armed_ = false;
-        priority(in.action == Action::Emergency ? Op::Emergency : Op::Stop);
+        priority(Op::Emergency);
+        return;
+    }
+    if (in.action == Action::Stop || (in.action == Action::KeyA && armed_) ||
+        (in.action == Action::KeyB && !stopping() && (armed_ || claimed_))) {
+        armed_ = false;
+        priority(Op::Stop);
+        return;
+    }
+    if (in.action == Action::KeyB && (in.valid || stopping())) {
+        // A first B press while driving stops on the old port. A separate
+        // press changes links, carrying an unacknowledged stop across.
+        const Op retry = stopping() ? op_ : Op::Idle;
+        port_ = port_ == Link::Radio ? Link::Wired : Link::Radio;
+        reconnect(now);
+        if (retry != Op::Idle) priority(retry);
         return;
     }
     if (!in.valid) {
         armed_ = false;
         if (claimed_) priority(Op::Stop);
     }
-    if (!in.valid || !in.centered || stopping()) {
-        requested_ = Op::Idle;
+    // Each sensor has its own age and zero. A missed echo must not prevent
+    // the operator from setting the current heading or surface reference.
+    if (in.taps[0] && idle && in.valid) {
+        zeroMask_ = telemetry_.zeroAll(now);
+        show(zeroMask_ ? Notice::Zeroed : Notice::NoSample, now);
+    }
+    if (!in.valid || !in.centered || stopping() || pendingTest_) {
+        resetRequested_ = false;
+        if (idle && in.valid && in.action == Action::KeyA) show(Notice::Center, now);
         return;
     }
     if (health_ == Health::Locked && in.action == Action::Reset && !armed_) {
-        requested_ = Op::Reset;
+        resetRequested_ = true;
     }
-    if (health_ != Health::Ready || claimed_ || zero_ == ZeroResult::Pending) return;
+    if (health_ != Health::Ready || claimed_) return;
     switch (in.action) {
+    case Action::KeyA:
     case Action::Arm:
-        // A peer may have come online while the A key was still debouncing.
-        if (aPress_ == APress::Cancelled || aPress_ == APress::Testing) break;
-        if (now - lastStatus_ < 1500) {
+        if (idle && freshStatus && !blockArm_) {
             armed_ = true;
             showGear_ = false;
-            zero_ = ZeroResult::None;
+            notice_ = Notice::None;
         }
         break;
     case Action::Speed:
@@ -302,31 +346,28 @@ void Remote::action(uint32_t now, const Input &in) {
         gearAt_ = now;
         showGear_ = true;
         break;
-    case Action::Zero:
-        if (!armed_) requested_ = Op::Zero;
-        break;
     default: break;
     }
 }
 
 void Remote::schedule(uint32_t now, const Target &target) {
     if (op_ != Op::Idle) return;
-    if (requested_ != Op::Idle) {
-        if ((requested_ == Op::Reset && health_ == Health::Locked)
-            || (requested_ == Op::Zero && health_ == Health::Ready && !armed_)) {
-            op_ = requested_;
-            if (op_ == Op::Zero) {
-                zero_ = ZeroResult::Pending;
-                zeroAt_ = now;
-            }
+    if (resetRequested_) {
+        resetRequested_ = false;
+        if (health_ == Health::Locked) {
+            op_ = Op::Reset;
             health_ = Health::Connecting;
         }
-        requested_ = Op::Idle;
     } else if (claimed_ && now - lastStatus_ >= 800) {
         op_ = Op::Status;
     } else if (armed_ && health_ == Health::Ready && !target.stopped()) {
+        // A slow sensor reply can hide several steps of the input ramp.
+        // Bound the actual wire command against the last confirmed output.
+        const auto step = wireStep(target, drive_.outputs());
         proposed_ = drive_;
-        if (proposed_.plan(target, command_)) {
+        if (step.stopped() && claimed_) {
+            priority(Op::Stop);
+        } else if (proposed_.plan(step, command_)) {
             showGear_ = false;
             op_ = Op::Drive;
             claimed_ = true;
@@ -335,42 +376,27 @@ void Remote::schedule(uint32_t now, const Target &target) {
         op_ = Op::LinkInfo;
     }
     // Only use spare request slots. Never queue reads behind a changing
-    // stick, a status check or a pending zero/reset. STOP still preempts.
-    if (op_ == Op::Idle && pollSensors_ && !unsupported_ && health_ == Health::Ready
-        && now - lastDrive_ >= 180 && now - lastPoll_ >= (port_ == Link::Radio ? 450U : 200U)) {
-        op_ = nextRange_ ? Op::PollRange : Op::PollDepth;
-        nextRange_ = !nextRange_;
+    // stick, a status check or a pending reset. STOP still preempts.
+    if (op_ == Op::Idle && pollSensors_ && unsupported_ != 7 && health_ == Health::Ready
+        && now - lastDrive_ >= 180 && now - lastPoll_ >= (port_ == Link::Radio ? 300U : 90U)) {
+        constexpr Op polls[] = {Op::PollDepth, Op::PollRange, Op::PollImu};
+        while (unsupported_ & (1U << nextPoll_)) nextPoll_ = (nextPoll_ + 1) % 3;
+        op_ = polls[nextPoll_];
+        nextPoll_ = (nextPoll_ + 1) % 3;
         lastPoll_ = now;
     }
 }
 
 const char *Remote::tick(uint32_t now, const Input &in) {
-    // Only a fresh calibration without a peer enters self-test automatically.
-    if (in.action == Action::Save && !peerSeen_ && op_ == Op::Hello) selfTest_ = true;
-    if (!selfTest_) checkSelfTest(now, in);
-    if (selfTest_) {
-        port_ = in.link;
-        return nullptr;  // Reboot to resume communication, even if a peer appears.
-    }
+    if (handlePage(now, in)) return nullptr;
+    action(now, in);
     const bool radio = port_ == Link::Radio;
     const uint32_t activeTimeout = radio ? 850 : 250;
-    if (in.link != port_) {
-        armed_ = false;
-        // Send STOP on the previous link first. If its ACK is lost, repeat
-        // the stop on the newly selected link before starting the handshake.
-        if (claimed_) priority(Op::Stop);
-        if (!stopping() || (waiting_ && now - sentAt_ >= activeTimeout)) {
-            const Op retry = stopping() ? op_ : Op::Idle;
-            port_ = in.link;
-            reconnect(now);
-            if (retry != Op::Idle) priority(retry);
-        }
-    }
-    action(now, in);
-    const Target target = mix(in.sticks, speedLimit());
+    if (!armed_ || stopping()) slew_ = Slew{};
+    const Target goal = applyDirections(mix(in.sticks, speedLimit()), directions_);
+    const Target target = armed_ && !stopping() ? slew_.update(goal, now) : Target{};
     if (claimed_ && target.stopped()) priority(Op::Stop);
 
-    if (zero_ == ZeroResult::Pending && now - zeroAt_ >= kZeroTimeoutMs) fail(now);
     if (waiting_) {
         const uint32_t timeout = (armed_ || claimed_ || stopping() || polling()) ? activeTimeout
                                                                   : (radio ? 3500 : 1200);
@@ -394,9 +420,8 @@ const char *Remote::tick(uint32_t now, const Input &in) {
     case Op::Stop: command_ = {"MOVE,STOP", "OK,MOTION,STOP"}; break;
     case Op::Emergency: command_ = {"ESTOP", "OK,ESTOP"}; break;
     case Op::Reset: command_ = {"RESET", "OK,RESET"}; break;
-    case Op::Zero: command_ = {"ZERO,DEPTH", "OK,ZERO,DEPTH,STARTED"}; break;
-    case Op::PollDepth:
-    case Op::Depth: command_ = {"SENS,DEPTH", ""}; break;
+    case Op::PollDepth: command_ = {"SENS,DEPTH", ""}; break;
+    case Op::PollImu: command_ = {"SENS,IMU", ""}; break;
     case Op::PollRange: command_ = {"SENS,RANGE", ""}; break;
     case Op::Drive: break;  // Formatted by Drive::plan.
     }
@@ -411,9 +436,8 @@ bool Remote::led(uint32_t now, Stage stage) const {
     if (stage == Stage::Travel) return now % 1000 < 500;
     if (stage == Stage::Confirm) return now % 800 < 100 || (now % 800 >= 200 && now % 800 < 300);
     if (health_ == Health::Locked || health_ == Health::Fault) return now % 160 < 80;
-    if (zero_ == ZeroResult::Pending) return now % 400 < 200;
-    if (zero_ != ZeroResult::None && now - zeroAt_ < 1800)
-        return zero_ == ZeroResult::Success ? (now - zeroAt_) % 600 < 300 : now % 160 < 80;
+    if (notice(now) == Notice::Zeroed) return (now - noticeAt_) % 500 < 200;
+    if (notice(now) == Notice::NoSample) return now % 160 < 80;
     if (showGear_ && now - gearAt_ < 1200) {
         const uint32_t elapsed = now - gearAt_;
         return elapsed / 300 <= gear_ && elapsed % 300 < 150;
