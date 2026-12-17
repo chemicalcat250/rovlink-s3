@@ -198,7 +198,6 @@ void Remote::onLine(const char *p, uint32_t now) {
         break;
     case Op::Idle: return;
     }
-    peerSeen_ = true;  // Sticky across timeouts and changes of port.
     op_ = next;
     waiting_ = false;
     lastReply_ = now;
@@ -235,26 +234,28 @@ void Remote::enter(Page next, uint32_t now) {
 }
 
 void Remote::directionSaved(bool ok, uint32_t now) {
-    if (!ok) directions_ ^= 1U << selected_;  // Never drive with an unsaved change.
+    if (!ok) {
+        if (selected_ == 3) swapped_ = !swapped_;
+        else directions_ ^= 1U << selected_;
+    }
     show(ok ? Notice::Saved : Notice::SaveFailed, now);
 }
 
 bool Remote::handlePage(uint32_t now, const Input &in) {
     pageProgress_ = in.pageProgress;
-    if (in.action == Action::Save && !peerSeen_ && op_ == Op::Hello)
-        enter(Page::Test, now);
-
     if (page_ != Page::Info) {
         if (in.valid && in.action == Action::NextPage) {
             enter(selfTest() ? Page::Direction : Page::Info, now);
         } else if (selfTest()) {
+            if (in.action == Action::Unstable) show(Notice::Unstable, now);
             for (unsigned i = 0; i < in.taps.size(); ++i)
                 if (in.taps[i]) keyCounts_[i] = (keyCounts_[i] + 1) % 1000;
         } else if (in.valid && in.action == Action::KeyB) {
-            selected_ = (selected_ + 1) % 3;
+            selected_ = (selected_ + 1) % 4;
             notice_ = Notice::None;
         } else if (in.valid && in.action == Action::KeyA) {
-            if (in.centered) directions_ ^= 1U << selected_;
+            if (selected_ == 3) swapped_ = !swapped_;
+            else if (in.centered && in.rawCentered) directions_ ^= 1U << selected_;
             else show(Notice::Center, now);
         }
         return true;  // No control, polling or reset traffic on either bench page.
@@ -323,7 +324,7 @@ void Remote::action(uint32_t now, const Input &in) {
         zeroMask_ = telemetry_.zeroAll(now);
         show(zeroMask_ ? Notice::Zeroed : Notice::NoSample, now);
     }
-    if (!in.valid || !in.centered || stopping() || pendingTest_) {
+    if (!in.valid || !in.centered || !in.rawCentered || stopping() || pendingTest_) {
         resetRequested_ = false;
         if (idle && in.valid && in.action == Action::KeyA) show(Notice::Center, now);
         return;
@@ -432,9 +433,9 @@ const char *Remote::tick(uint32_t now, const Input &in) {
 
 bool Remote::led(uint32_t now, Stage stage) const {
     if (stopping()) return now % 160 < 80;
-    if (stage == Stage::Center) return false;
-    if (stage == Stage::Travel) return now % 1000 < 500;
-    if (stage == Stage::Confirm) return now % 800 < 100 || (now % 800 >= 200 && now % 800 < 300);
+    if (stage == Stage::Starting) return false;
+    if (stage == Stage::Fault) return now % 160 < 80;
+    if (page_ != Page::Info) return false;
     if (health_ == Health::Locked || health_ == Health::Fault) return now % 160 < 80;
     if (notice(now) == Notice::Zeroed) return (now - noticeAt_) % 500 < 200;
     if (notice(now) == Notice::NoSample) return now % 160 < 80;

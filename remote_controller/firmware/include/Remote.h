@@ -6,15 +6,13 @@
 namespace rc {
 
 enum class Health { Connecting, Ready, Busy, Locked, Fault };
-enum class Notice { None, Zeroed, NoSample, Center, Saved, SaveFailed };
+enum class Notice { None, Zeroed, NoSample, Center, Saved, SaveFailed,
+                    Calibrated, Unstable, CalibrationFailed };
 
 class Remote {
 public:
     Remote() = default;
     explicit Remote(Link port) : port_(port) {}
-    explicit Remote(const Sample &boot, bool reviewCalibration = false)
-        : page_((boot.a || reviewCalibration) && !boot.func && !boot.stop && !boot.b
-                    ? Page::Test : Page::Info) {}
     Page page() const { return page_; }
     bool selfTest() const { return page_ == Page::Test; }
     unsigned pageProgress() const { return pageProgress_; }
@@ -22,6 +20,11 @@ public:
     const std::array<unsigned, 4> &keyCounts() const { return keyCounts_; }
     unsigned directionMask() const { return directions_; }
     unsigned selectedMotor() const { return selected_; }
+    bool wiredSwapped() const { return swapped_; }
+    void loadWiredSwap(bool value) { swapped_ = value; }
+    void calibrationSaved(bool ok, uint32_t now) {
+        show(ok ? Notice::Calibrated : Notice::CalibrationFailed, now);
+    }
     void loadDirections(unsigned mask) { directions_ = mask <= 7 ? mask : 0; }
     void directionSaved(bool ok, uint32_t now);
     Notice notice(uint32_t now) const { return now - noticeAt_ < 1500 ? notice_ : Notice::None; }
@@ -63,7 +66,7 @@ private:
     std::array<unsigned, 4> keyCounts_{};
     Notice notice_ = Notice::None;
     uint32_t noticeAt_ = 0;
-    bool peerSeen_ = false, pendingTest_ = false, blockArm_ = false;
+    bool swapped_ = false, pendingTest_ = false, blockArm_ = false;
     bool waiting_ = false, armed_ = false, claimed_ = false;
     uint32_t sentAt_ = 0, lastReply_ = 0, lastStatus_ = 0;
     uint32_t gapMs_ = 0;

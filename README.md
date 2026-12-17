@@ -34,16 +34,16 @@ node rov_web_tests/serve.mjs
 pio run -d remote_controller/firmware
 ```
 
-V2 固件沿用 V3.3 PCB，暂不接入拨杆。按[遥控器说明](remote_controller/README.md)核对接线、烧录并校准，首次联调保持推进器动力断开。长按 **FUNC** 2 秒轮换信息、摇杆测试和电机方向三页。
+V2 固件沿用 V3.3 PCB，暂不接入拨杆。按[遥控器说明](remote_controller/README.md)核对接线并烧录，首次联调保持推进器动力断开。开机直接进入信息页。长按 **FUNC** 2 秒在信息、摇杆测试和方向设置三页之间切换。摇杆测试页松开双杆、长按 **A** 2 秒校准中位。方向设置页还可交换遥控器 UART0 的 TX/RX 引脚。
 
-若此前用网页控制，先在网页停车并确认控制权已释放。遥控器信息页待机时按 **B** 切换 RS-485 和 LoRa，按 **STOP** 将有有效读数的水深、测距和姿态分别设为显示零点。双杆回中后按 **A** 启用。**控制中 A 或 B 停车退出，STOP 立即请求急停锁定。**
+若此前用网页控制，先在网页停车并确认控制权已释放。遥控器信息页待机时按 **B** 切换 RS-485 和 LoRa，按 **STOP** 按各项有效读数分别归零水深、测距和姿态。双杆回中后按 **A** 启用。**控制中 A 或 B 停车退出，STOP 立即请求急停锁定。**
 
 ## 工程导航
 
 | 入口 | 内容 |
 | --- | --- |
 | [集成固件](rov_firmware/README.md) | PlatformIO 工程、板卡接线、LoRa 配置和实机联调步骤 |
-| [手持遥控器](remote_controller/README.md) | V3.3 PCB、装配手册、遥控器固件、摇杆校准、彩屏自检和双端联测 |
+| [手持遥控器](remote_controller/README.md) | V3.3 PCB、装配手册、遥控器固件、摇杆校准、方向设置和双端联测 |
 | [串口协议](rov_firmware/PROTOCOL.md) | 推进器命令、双链路仲裁、传感器单位、二进制遥测帧与 CRC |
 | [网页调试台](rov_web_tests/README.md) | 总览操作台、三维水下姿态、历史曲线、CSV 导出和串口联调 |
 | [传感器 SDK](sensor-sdk/README.md) | 便携 C 驱动、ESP32 桥接固件和 Python 调试器 |

@@ -1,6 +1,5 @@
 #include "Screen.h"
 #include "Labels.h"
-#include "RemoteBoard.h"
 
 #include <algorithm>
 #include <cassert>
@@ -25,13 +24,13 @@ ScreenState snapshot(const Remote &remote, const Panel &panel, const Sample &raw
     s.emergency = remote.emergency();
     s.selfTest = remote.selfTest();
     s.pageProgress = remote.pageProgress();
+    s.calibrationProgress = in.calibrationProgress;
     s.keyCounts = remote.keyCounts();
     s.selectedMotor = remote.selectedMotor();
     s.directionMask = remote.directionMask();
+    s.wiredSwapped = remote.wiredSwapped();
     s.sticks = in.sticks;
     s.keys = raw.keys();
-    if (s.stage == Stage::Travel || s.stage == Stage::Confirm) s.endpoint = panel.nextEndpoint();
-    s.adc = raw.adc;
     s.outputs = remote.confirmedOutputs();
     s.sensors = remote.telemetry();
     return s;
@@ -135,13 +134,11 @@ struct Painter {
         }
     }
 
-    void pageHold(const ScreenState &s) {
-        const Mask next = s.page == Page::Info ? art::testNext :
-                          s.page == Page::Test ? art::dirNext : art::infoNext;
+    void holdBar(Mask hint, unsigned percent, Color color) {
         bar(0, 112, 128, 16, panel);
-        label(4, 120, next, white);
+        label(4, 120, hint, white);
         bar(53, 118, 71, 5, track);
-        bar(53, 118, 71 * std::min(s.pageProgress, 100U) / 100, 5, aqua);
+        bar(53, 118, 71 * std::min(percent, 100U) / 100, 5, color);
     }
 
     enum class Icon { Alert, Waiting };
@@ -160,36 +157,6 @@ struct Painter {
         }
         middle(81, title, color);
         middle(104, hint, white);  // Leave rows 112–127 clear for the page hold bar.
-    }
-
-    void calibration(const ScreenState &s) {
-        const Mask steps[] = {art::right, art::left, art::forward, art::back, art::up, art::down, art::release};
-        const Mask names[] = {art::lx, art::ly, art::ry};
-        const bool center = s.stage == Stage::Center;
-        const bool done = s.stage == Stage::Confirm && s.centered;
-        const unsigned step = center ? 0 : s.endpoint;
-        if (s.health == Health::Locked) middle(33, art::lockedCal, red);
-        else {
-            label(5, 33, art::setup, white);
-            label(99, 33, art::adc, muted);
-        }
-        for (unsigned i = 0; i < 3; ++i) {
-            const int y = 54 + 17 * i;
-            const bool active = !center && i == step / 2;
-            const Color color = active ? aqua : i * 2 < step ? mint : muted;
-            label(5, y, names[i], color);
-            bar(35, y - 2, 49, 4, track);
-            // Match physical X movement while keeping the numeric ADC value raw.
-            const int level = i == 0 && board::kLeftXPolarity < 0 ? 4095 - s.adc[i] : s.adc[i];
-            bar(35, y - 2, level * 49 / 4095, 4, color);
-            bar(59, y - 4, 1, 8, white);
-            char value[8];
-            std::snprintf(value, sizeof(value), "%d", s.adc[i]);
-            number(123, y, value, color);
-        }
-        for (unsigned i = 0; i < 6; ++i)
-            bar(5 + i * 20, 100, 18, 2, i < step ? mint : track);
-        middle(115, done ? art::save : center ? art::release : steps[step], done ? mint : aqua);
     }
 
     void selfTest(const ScreenState &s) {
@@ -220,27 +187,44 @@ struct Painter {
             x += widths[i] + 2;
         }
         bar(0, 112, 128, 16, panel);
-        middle(120, art::changePage, aqua);
+        if (s.calibrationProgress) {
+            holdBar(art::release, s.calibrationProgress, amber);
+        } else if (s.notice == Notice::Calibrated) {
+            middle(120, art::calibrated, mint);
+        } else if (s.notice == Notice::Unstable) {
+            middle(120, art::unstable, amber);
+        } else if (s.notice == Notice::CalibrationFailed) {
+            middle(120, art::failed, red);
+        } else {
+            label(3, 120, art::changePage, aqua);
+            label(125 - art::calKey.w, 120, art::calKey, white);
+        }
     }
 
     void direction(const ScreenState &s) {
         const Mask names[] = {art::port, art::vertical, art::starboard};
         const Mask ids[] = {art::m1, art::m2, art::m4};
-        for (unsigned i = 0; i < 3; ++i) {
-            const int y = 33 + i * 25;
+        for (unsigned i = 0; i < 4; ++i) {
+            const int y = 29 + i * 20;
             const bool selected = s.selectedMotor == i;
-            const bool reversed = s.directionMask & (1U << i);
             if (selected) {
-                bar(0, y - 11, 128, 23, band);
-                bar(0, y - 11, 3, 23, aqua);
+                bar(0, y - 9, 128, 18, band);
+                bar(0, y - 9, 3, 18, aqua);
             }
-            label(8, y, ids[i], selected ? aqua : muted);
-            label(36, y, names[i], white);
-            label(86, y, reversed ? art::inverted : art::normal, reversed ? amber : mint);
+            if (i == 3) {
+                label(8, y, art::wired, selected ? aqua : muted);
+                middle(y, s.wiredSwapped ? art::wireSwapped : art::wireNormal,
+                       s.wiredSwapped ? amber : mint, 88);
+            } else {
+                const bool reversed = s.directionMask & (1U << i);
+                label(8, y, ids[i], selected ? aqua : muted);
+                label(36, y, names[i], white);
+                middle(y, reversed ? art::inverted : art::normal, reversed ? amber : mint, 95);
+            }
         }
         bar(0, 98, 128, 30, panel);
         middle(105, art::selectKey, white, 32);
-        middle(105, art::flipKey, white, 96);
+        middle(105, s.selectedMotor == 3 ? art::switchKey : art::flipKey, white, 96);
         middle(120, art::changePage, aqua);
     }
 
@@ -342,9 +326,9 @@ void Screen::render(const ScreenState &s, uint32_t now) {
     p.bar(0, 0, size, size, navy);
     p.header(s);
     if (s.stopping) p.notice(s.emergency ? red : amber, s.emergency ? art::emergency : art::stopping, art::pending);
-    else if (s.stage != Stage::Ready) p.calibration(s);
     else if (s.page == Page::Info && s.health == Health::Locked) p.notice(red, art::locked, art::unlock);
-    else if (s.saveFailed) p.notice(amber, art::ram, art::hold);
+    else if (s.stage == Stage::Fault) p.notice(red, art::stickFault, art::checkPower);
+    else if (s.stage == Stage::Starting) return;
     else if (s.page == Page::Test) p.selfTest(s);
     else if (s.page == Page::Direction) {
         p.direction(s);
@@ -359,6 +343,10 @@ void Screen::render(const ScreenState &s, uint32_t now) {
         p.instruments(s, now);
         if (!s.armed) p.feedback(s);
     }
-    if (s.pageProgress && !s.stopping && s.stage == Stage::Ready) p.pageHold(s);
+    if (s.pageProgress && !s.stopping && s.stage == Stage::Ready) {
+        const Mask next = s.page == Page::Info ? art::testNext :
+                          s.page == Page::Test ? art::dirNext : art::infoNext;
+        p.holdBar(next, s.pageProgress, aqua);
+    }
 }
 }  // namespace rc

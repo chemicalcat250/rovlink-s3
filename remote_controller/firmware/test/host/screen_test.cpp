@@ -84,31 +84,23 @@ void testOfflineScreen() {
     uint32_t t = 0;
     auto step = [&](unsigned ms) {
         for (unsigned i = 0; i < ms; i += 5) {
-            in = panel.sample(t += 5, raw);
+            in = panel.sample(t += 5, raw, remote.page());
             const char *cmd = remote.tick(t, in);
             assert(!cmd || (!remote.selfTest() && std::string(cmd) == "HELLO"));
         }
     };
     step(800);
-    // Visit the left stop first. This must not teach X the wrong polarity.
-    for (int &axis : raw.adc) {
-        for (int pos : {3800, 200, 2000}) {
-            axis = pos;
-            step(200);
-        }
-    }
-    step(500);
-    assert(panel.stage() == Stage::Confirm);
-    raw.a = true;
-    step(100);
-    raw.a = false;
+    assert(panel.stage() == Stage::Ready && !remote.selfTest());
+    raw.func = true;
+    step(2100);
+    raw.func = false;
     step(100);
     auto s = snapshot(remote, panel, raw, in, t);
     assert(s.selfTest && s.stage == Stage::Ready && s.centered && !s.armed);
     assert(s.link == Link::Wired && s.keys == Keys{} && s.sticks == Axes{});
     save("test-center", s);
     raw.stop = raw.func = true;
-    raw.adc = {0, 0, 2000};
+    raw.adc = {0, 4095, 2000};
     step(200);
     s = snapshot(remote, panel, raw, in, t);
     assert(s.link == Link::Wired && (s.keys == Keys{true, false, true, false}));
@@ -134,7 +126,7 @@ void testWaitingHold() {
     Input in;
     auto step = [&](unsigned ms) {
         for (unsigned i = 0; i < ms; i += 5) {
-            in = panel.sample(t += 5, raw);
+            in = panel.sample(t += 5, raw, remote.page());
             const char *cmd = remote.tick(t, in);
             assert(!cmd || (!remote.selfTest() && std::string(cmd) == "HELLO"));
             assert(!remote.armed());
@@ -165,17 +157,10 @@ void testWaitingHold() {
 
 void testScreens() {
     ScreenState s;
-    s.adc = {2140, 3364, 1950};
-    save("center", s);
-    s.stage = Stage::Travel;
-    for (s.endpoint = 0; s.endpoint <= 6; ++s.endpoint) frame.render(s, now);
-    s.endpoint = 2;
-    save("travel", s);
-    s.endpoint = 6;
-    s.adc = {2040, 2010, 2152};
-    s.stage = Stage::Confirm;
+    save("starting", s);
+    s.stage = Stage::Fault;
+    save("adc-fault", s);
     s.centered = true;
-    save("save", s);
     s.stage = Stage::Ready;
     save("connect", s);
     s.health = Health::Ready;

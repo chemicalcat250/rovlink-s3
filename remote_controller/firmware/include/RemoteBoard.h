@@ -8,6 +8,8 @@ namespace rc {
 namespace board {
 constexpr uint8_t kAdc[] = {2, 1, 4};  // U7 X, U7 Y, U10 Y
 constexpr int kLeftXPolarity = -1;  // On this assembly U7 X falls toward the right.
+// Factory fallback only. Stored Y directions take precedence.
+constexpr int kLeftYPolarity = -1, kRightYPolarity = 1;
 constexpr uint8_t kStop = 17;
 constexpr uint8_t kB = 7;
 constexpr uint8_t kFunc = 18;
@@ -25,6 +27,10 @@ constexpr uint8_t kLcdMadctl = 0xC8;  // MX, MY, BGR
 constexpr uint32_t kLcdHz = 12000000;
 constexpr uint8_t kWiredRx = 44;
 constexpr uint8_t kWiredTx = 43;
+struct WiredPins { uint8_t rx, tx; };
+constexpr WiredPins wiredPins(bool swapped) {
+    return swapped ? WiredPins{kWiredTx, kWiredRx} : WiredPins{kWiredRx, kWiredTx};
+}
 constexpr uint32_t kBaud = 115200;
 }  // namespace board
 }  // namespace rc

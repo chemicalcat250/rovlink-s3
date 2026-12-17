@@ -53,7 +53,7 @@ void pump(unsigned duration, Action action = Action::None) {
         }
         if (now % 5 == 0) {
             if (usePanel) {
-                input = panel.sample(now, raw);
+                input = panel.sample(now, raw, remote.page());
             } else {
                 input.action = action;
                 action = Action::None;
@@ -106,33 +106,17 @@ void testFromPanel() {
     usePanel = true;
     const Axes center{2010, 2060, 2140};
     raw.adc = center;
-    panel.begin(now, raw, {});
+    const Calibration cal{{{3750, 2010, 400}, {3750, 2060, 400}, {400, 2140, 3750}}};
+    panel.begin(now, raw, cal);
     pump(900);
-    assert(panel.stage() == Stage::Travel);
-    for (int axis = 0; axis < 3; ++axis) {
-        assert(panel.nextEndpoint() == unsigned(2 * axis));
-        raw.adc[axis] = axis == 2 ? 3750 : 400;
-        pump(200);
-        assert(panel.nextEndpoint() == unsigned(2 * axis));
-        raw.adc = center;
-        pump(150);
-        assert(panel.nextEndpoint() == unsigned(2 * axis + 1));
-        raw.adc[axis] = axis == 2 ? 400 : 3750;
-        pump(200);
-        raw.adc = center;
-        pump(500);
-        expect(0, 0, 0);
-    }
-    assert(panel.stage() == Stage::Confirm);
-    assert(panel.nextEndpoint() == 6);
+    assert(panel.stage() == Stage::Ready && !remote.armed());
+    expect(0, 0, 0);
     auto pressA = [] {
         raw.a = true;
         pump(60);
         raw.a = false;
         pump(60);
     };
-    pressA();
-    assert(!remote.armed() && panel.stage() == Stage::Ready);
     pressA();
     assert(remote.armed() && remote.led(now, panel.stage()));
     raw.adc = {2010, 400, 3750};
@@ -280,6 +264,20 @@ void testPages() {
     press(raw.func);
     assert((remote.keyCounts() == std::array<unsigned, 4>{1, 1, 1, 1}));
     assert(remote.port() == Link::Wired && input.sticks[1] == 255);
+    // No startup wizard. An off-center reading never blocks access to
+    // calibration. Long A in the offline page is the only way to change it.
+    raw.adc = {2310, 2370, 1660};
+    pump(100);
+    assert(!input.centered);
+    press(raw.a, 2150);
+    assert(panel.calibration()[0].center == 2310 && input.centered);
+    assert(!remote.armed() && !remote.stopping());
+    remote.calibrationSaved(true, now);
+    assert(remote.notice(now) == Notice::Calibrated);
+    raw.adc = center;
+    press(raw.a, 2100);
+    assert(panel.calibration()[1].center == 2000 && input.centered);
+    raw.adc[1] = 3900;
     press(raw.func, 2100);
     assert(remote.page() == Page::Direction && remote.selectedMotor() == 0);
     press(raw.a);
@@ -297,6 +295,18 @@ void testPages() {
     assert(remote.directionMask() == 1 && remote.notice(now) == Notice::SaveFailed);
     press(raw.b);
     assert(remote.selectedMotor() == 2);
+    press(raw.b);
+    assert(remote.selectedMotor() == 3 && !remote.wiredSwapped());
+    press(raw.a);
+    assert(remote.wiredSwapped() && remote.directionMask() == 1);
+    remote.directionSaved(false, now);
+    assert(!remote.wiredSwapped() && remote.directionMask() == 1);
+    press(raw.a);
+    remote.directionSaved(true, now);
+    assert(remote.wiredSwapped() && remote.port() == Link::Wired);
+    Remote restarted;
+    restarted.loadWiredSwap(remote.wiredSwapped());
+    assert(restarted.wiredSwapped() && !restarted.armed());
     press(raw.b);
     assert(remote.selectedMotor() == 0);
     assert(logLines.empty());  // Includes the entire diagnostic and setup interval.

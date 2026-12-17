@@ -12,6 +12,8 @@ namespace {
 static_assert(board::kAdc[0] == 2 && board::kAdc[1] == 1 && board::kAdc[2] == 4);
 static_assert(board::kStop == 17 && board::kB == 7 && board::kFunc == 18 && board::kA == 15);
 static_assert(board::kLed == 5);
+static_assert(board::wiredPins(false).tx == 43 && board::wiredPins(false).rx == 44);
+static_assert(board::wiredPins(true).tx == 44 && board::wiredPins(true).rx == 43);
 static_assert(board::kWiredRx == 44 && board::kWiredTx == 43);
 static_assert(board::kRadioRx == 47 && board::kRadioTx == 21 && board::kBaud == 115200);
 
@@ -33,45 +35,22 @@ void testPanel() {
         return result;
     };
     step(1000);
-    assert(!in.valid && !in.centered);
-    raw.adc = {4000, 2050, 2100};
-    step(1000);
-    assert(panel.stage() == Stage::Center);
+    assert(!in.valid && !in.centered && panel.stage() == Stage::Fault);
+    // Startup can reach the UI and test page without centering or a wizard.
     const Axes center{1990, 2050, 2100};
-    raw.adc = center;
-    step(700);
-    assert(panel.stage() == Stage::Travel);
-    for (int i = 0; i < 3; ++i) {
-        raw.adc[i] = i == 1 ? 3600 : 150;
-        step(150);
-        raw.adc[i] = i == 1 ? 100 : 3800;
-        step(150);
-        raw.adc = center;
-        step(600);
-        assert(!in.valid);
-        if (i < 2) assert(panel.stage() == Stage::Travel);
-    }
-    assert(panel.stage() == Stage::Confirm);
-    raw.a = true;
-    assert(step(200) == Action::Save);
-    assert(step(100) == Action::None && in.valid);
-    raw.a = false;
-    step(100);
+    raw.adc = {4000, 2050, 2100};
+    step(500);
+    assert(panel.stage() == Stage::Ready && in.valid && !in.centered);
     const Calibration saved = panel.calibration();
     assert(validCalibration(saved));
     assert(normalize(0, saved[0]) == 255 && normalize(4095, saved[0]) == -255);
-    assert(normalize(3600, saved[1]) == 255 && normalize(0, saved[1]) == -255);
-    assert(normalize(3800, saved[2]) == -255 && normalize(2070, saved[2]) == 0);
+    assert(normalize(0, saved[1]) == 255 && normalize(4095, saved[1]) == -255);
+    assert(normalize(4095, saved[2]) == 255 && normalize(0, saved[2]) == -255);
     const AxisRange asymmetric{600, 2000, 4000};
     assert(normalize(1300, asymmetric) == -normalize(3000, asymmetric));
     assert(!validCalibration({}));
-
-    raw.adc = {4095, 2050, 2100};
-    panel.begin(t, raw, saved);
-    step(1000);
-    assert(!in.valid);
     raw.adc = center;
-    step(800);
+    step(5);
     assert(in.valid && in.centered && in.sticks == Axes{});
     raw.a = true;
     assert(step(10) == Action::None);
@@ -110,13 +89,13 @@ void testPanel() {
     assert(in.sticks[0] > 200 && !in.centered);
     raw.adc = center;
     step(5);
-    assert(in.sticks == Axes{} && !in.centered);
+    assert(in.sticks == Axes{} && in.centered);
     raw.adc = {};
     step(5);
     assert(!in.valid && !in.centered);
     raw.adc = {1600, 2050, 2100};
     step(1000);
-    assert(!in.valid);
+    assert(in.valid && !in.centered);
     raw.adc = center;
     step(800);
     assert(in.valid && in.centered);
@@ -129,7 +108,7 @@ void testPanel() {
     raw.adc = center;
     panel.begin(t, raw, saved);
     step(1000);
-    assert(panel.stage() == Stage::Travel);
+    assert(panel.stage() == Stage::Ready);
 }
 
 void testLeftXMigration() {
@@ -137,7 +116,7 @@ void testLeftXMigration() {
     Sample raw{{2014, 1977, 1887}, false, false, false, false};
     Panel panel;
     const bool corrected = panel.begin(0, raw, previous);
-    assert(corrected && Remote(raw, corrected).selfTest());
+    assert(corrected);
     const Calibration saved = panel.calibration();
     assert(saved[0].negative == 4094 && saved[0].positive == 1);
     for (unsigned i = 0; i < 3; ++i) {
@@ -146,7 +125,6 @@ void testLeftXMigration() {
         assert(saved[i].negative == previous[i].negative && saved[i].positive == previous[i].positive);
     }
     assert(!panel.begin(0, raw, saved));  // A second boot must not invert X again.
-    assert(!Remote(raw).selfTest());
     uint32_t now = 0;
     auto move = [&](int adc) {
         raw.adc[0] = adc;
@@ -156,11 +134,112 @@ void testLeftXMigration() {
         return in.sticks[0];
     };
     assert(move(2014) == 0 && move(4095) == -255 && move(2014) == 0 && move(0) == 255);
-    raw.stop = true;
-    assert(!Remote(raw, corrected).selfTest());
-    raw.stop = false;
     raw.func = true;
-    assert(!panel.begin(0, raw, previous));  // Explicit recalibration takes precedence.
+    assert(panel.begin(0, raw, previous));  // Boot keys cannot replace saved Y directions.
+    assert(panel.calibration()[1].positive == previous[1].positive);
+}
+
+void testNeutralAndCalibration() {
+    // With 2000 ADC counts of span, 233 counts map to 10 on the existing
+    // normalized scale, 240 to 11. Both signs share the inclusive boundary.
+    const AxisRange axis{0, 2000, 4000};
+    for (int direction : {-1, 1}) {
+        assert(normalize(2000 + direction * 233, axis) == 0);
+        assert(normalize(2000 + direction * 240, axis) == direction * 11);
+    }
+    Panel panel;
+    Sample raw{{2000, 2000, 2000}, false, false, false, false};
+    const Calibration saved{{{4000, 2000, 0}, axis, axis}};
+    uint32_t t = UINT32_MAX - 3100;
+    panel.begin(t, raw, saved);
+    Input in;
+    int saves = 0, failures = 0;
+    auto step = [&](int ms, Page page = Page::Test) {
+        for (int i = 0; i < ms; i += 5) {
+            in = panel.sample(t += 5, raw, page);
+            if (in.action == Action::Save) ++saves;
+            if (in.action == Action::Unstable) ++failures;
+        }
+    };
+    step(305);
+    for (int n = 0; n < 80; ++n) {
+        raw.adc = n % 2 ? Axes{2233, 1767, 2233} : Axes{1767, 2233, 1767};
+        step(5);
+        assert(in.valid && in.centered && in.sticks == Axes{});
+    }
+    raw.adc = {3900, 3600, 2000};
+    step(5);  // One large spike is rejected.
+    assert(in.centered && !in.rawCentered && in.sticks == Axes{});
+    step(120);
+    assert(!in.centered && in.sticks[0] < 0 && in.sticks[1] > 0);
+    raw.adc = {2000, 2000, 2000};
+    step(5);
+    assert(in.centered && in.sticks == Axes{});
+    raw.adc = {2320, 1710, 2250};
+    step(200);
+    assert(!in.centered);
+    raw.a = true;
+    step(2000);
+    assert(saves == 0 && in.calibrationProgress == 99);
+    raw.a = false;
+    step(60);
+    assert(saves == 0 && !in.calibrationProgress);
+    raw.a = true;
+    step(1730);
+    raw.adc[0] = 4050; // A transient must not replace the real midpoint.
+    step(10);
+    raw.adc[0] = 2320;
+    step(2600);
+    assert(saves == 1 && failures == 0 && in.centered && in.sticks == Axes{});
+    const auto updated = panel.calibration();
+    for (unsigned i = 0; i < 3; ++i) {
+        assert(updated[i].center == raw.adc[i]);
+        assert(updated[i].positive == saved[i].positive && updated[i].negative == saved[i].negative);
+    }
+    raw.a = false;
+    step(60);
+    raw.a = true;
+    for (int n = 0; n < 210; ++n) {
+        raw.adc[1] = n % 2 ? 1700 : 2350;
+        step(10);
+    }
+    assert(saves == 1 && failures == 1 && panel.calibration()[1].center == 1710);
+    raw.a = false;
+    step(60);
+    raw.a = true;
+    raw.adc[1] = 3800;
+    step(2200);
+    assert(saves == 1 && failures == 2 && panel.calibration()[1].center == 1710);
+    raw.a = false;
+    step(60);
+    raw.adc = {1990, 1980, 2090};
+    raw.a = true;
+    step(2100, Page::Info);
+    assert(saves == 1 && failures == 2);
+    raw.a = false;
+    step(60);
+    raw.a = true;
+    step(1200);
+    raw.b = true;
+    step(100);
+    raw.b = false;
+    step(2100);
+    assert(saves == 1 && failures == 2);
+    panel.restoreCalibration(saved);
+    assert(panel.calibration()[0].center == 2000);
+    for (unsigned cadence : {7U, 8U, 13U}) {
+        raw.a = false;
+        panel.begin(t, raw, saved);
+        step(350);
+        raw.a = true;
+        unsigned savedCount = 0;
+        for (unsigned ms = 0; ms < 2400; ms += cadence) {
+            in = panel.sample(t += cadence, raw, Page::Test);
+            if (in.action == Action::Save) ++savedCount;
+            assert(in.action != Action::Unstable);
+        }
+        assert(savedCount == 1 && panel.calibration()[0].center == 1990);
+    }
 }
 
 void testDrive() {
@@ -243,9 +322,7 @@ void testOffline() {
     assert(r.tick() == "HELLO");
     assert(r.tick(3500).empty() && !r.remote.selfTest());
     assert(r.tick(300) == "HELLO");
-    r.in.valid = false;  // Save occurs on the final calibration sample.
-    assert(r.tick(5, Action::Save).empty() && r.remote.selfTest());
-    r.in.valid = true;
+    assert(r.tick(5, Action::NextPage).empty() && r.remote.selfTest());
     for (Link port : {Link::Radio, Link::Wired, Link::Radio}) {
         for (Action action : {Action::Arm, Action::Speed, Action::KeyB, Action::Stop,
                               Action::Emergency, Action::Reset, Action::Arm}) {
@@ -257,16 +334,6 @@ void testOffline() {
             assert(!r.remote.armed() && !r.remote.stopping() && r.remote.confirmedOutputs() == Axes{});
         }
     }
-
-    Sample boot{};
-    boot.a = true;
-    Remote bench(boot);
-    assert(bench.selfTest() && !bench.tick(100, r.in));
-    boot.stop = true;
-    assert(!Remote(boot).selfTest());
-    boot.stop = false;
-    boot.b = true;
-    assert(!Remote(boot).selfTest());
 
     Rig seen;
     assert(seen.tick() == "HELLO");
@@ -290,10 +357,20 @@ void testWaitingInterrupted() {
     peer.tick(5);
     peer.rx(idle);  // Online before debounce finishes.
     peer.tick(25, Action::Arm);
-    peer.tick(2000);
+    assert(peer.tick(2000) == "LINK");
     assert(!peer.remote.selfTest() && !peer.remote.armed());
     peer.in.aDown = false;
-    peer.tick(5);
+    peer.rx("LINK,NONE,READY\n");
+    assert(peer.tick(30) == "STATUS");
+    peer.rx(idle);
+    // Stick deflection on the very last A debounce sample can precede
+    // the filtered readout by one sample. It must still block arming.
+    peer.in.rawCentered = false;
+    peer.tick(5, Action::KeyA);
+    assert(!peer.remote.armed());
+    peer.in.rawCentered = true;
+    peer.tick(30, Action::KeyA);
+    assert(peer.remote.armed());
 
     for (auto action : {Action::Stop, Action::Emergency}) {
         Rig stop;
@@ -433,6 +510,7 @@ void testMissingRange() {
 int main() {
     testPanel();
     testLeftXMigration();
+    testNeutralAndCalibration();
     testDrive();
     testOffline();
     testWaitingInterrupted();

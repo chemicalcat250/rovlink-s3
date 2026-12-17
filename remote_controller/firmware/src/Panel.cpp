@@ -8,7 +8,7 @@ namespace rc {
 namespace {
 constexpr int kTravel = 550;  // Minimum ADC excursion on each side of center.
 constexpr uint32_t kPowerMs = 300;  // U11 delays JOY_3V3 after EN.
-constexpr uint32_t kCenterMs = 400;
+constexpr int kDeadZone = 10;  // Inclusive on the calibrated -255..255 scale.
 constexpr uint32_t kDebounceMs = 25;
 constexpr uint32_t kLongMs = 2000;
 
@@ -32,6 +32,7 @@ int normalize(int sample, AxisRange r) {
     const int dead = std::max(90, span * 8 / 100);
     if (span <= dead || std::abs(delta) <= dead) return 0;
     const int value = (std::min(span, std::abs(delta)) - dead) * 255 / (span - dead);
+    if (value <= kDeadZone) return 0;
     return positive ? value : -value;
 }
 
@@ -47,95 +48,103 @@ bool Panel::Switch::update(uint32_t now, bool pressed) {
 
 bool Panel::begin(uint32_t now, const Sample &initial, const Calibration &saved) {
     *this = Panel{};
-    boot_ = stillSince_ = now;
-    saved_ = !initial.func && validCalibration(saved);
-    if (!saved_) return false;
-    cal_ = saved;
+    boot_ = now;
+    filtered_ = latest_ = previous_ = initial.adc;
+    const auto factory = [](int sign) -> AxisRange {
+        return sign < 0 ? AxisRange{4095, 2048, 0} : AxisRange{0, 2048, 4095};
+    };
+    cal_ = validCalibration(saved) ? saved : Calibration{
+        factory(board::kLeftXPolarity), factory(board::kLeftYPolarity),
+        factory(board::kRightYPolarity)};
     auto &x = cal_[0];
     if ((x.positive - x.negative) * board::kLeftXPolarity > 0) return false;
     std::swap(x.negative, x.positive);
     return true;
 }
 
-unsigned Panel::nextEndpoint() const {
-    for (unsigned i = 0; i < cal_.size(); ++i) {
-        const auto &r = cal_[i];
-        // Keep the current prompt until the stick comes back. Crossing the
-        // minimum accepted travel on the way out is not the physical end.
-        const int travel = polarity_[i] * (filtered_[i] - r.center);
-        if (std::abs(r.positive - r.center) < kTravel
-            || (travel >= kTravel && r.negative == r.center)) return 2 * i;
-        if (std::abs(r.negative - r.center) < kTravel || travel <= -kTravel) return 2 * i + 1;
-    }
-    return 6;
+void Panel::restoreCalibration(const Calibration &previous) {
+    cal_ = previous;
+    sticks_ = {};
+    filtered_ = previous_ = latest_;
 }
 
 void Panel::readSticks(uint32_t now, const Axes &adc, Input &out) {
-    // A missing common supply must never look like three full deflections.
+    // Start without waiting for a stable midpoint. A faulty common supply
+    // must still disarm immediately and recover for 300 ms before reuse.
+    if (stage_ == Stage::Starting && now - boot_ < kPowerMs) return;
     if (*std::max_element(adc.begin(), adc.end()) < 32) {
-        stage_ = Stage::Center;
-        polarity_ = {};
-        sticks_ = {};
+        stage_ = Stage::Fault;
         boot_ = now;
     }
-    if (stage_ == Stage::Center && now - boot_ < kPowerMs) {
-        stillSince_ = now;
-        filtered_ = anchor_ = adc;
+    if (stage_ == Stage::Fault && now - boot_ < kPowerMs) {
+        filtered_ = latest_ = previous_ = adc;
+        sticks_ = {};
         return;
     }
-    bool still = true;
+    if (stage_ != Stage::Ready) filtered_ = latest_ = previous_ = adc;
+    stage_ = Stage::Ready;
+    out.valid = true;
     for (unsigned i = 0; i < 3; ++i) {
-        filtered_[i] += (adc[i] - filtered_[i]) / 2;
-        const int v = filtered_[i];
-        auto &r = cal_[i];
-        if (stage_ == Stage::Center) {
-            still &= plausible(v) && std::abs(v - anchor_[i]) <= 48;
-            if (saved_) still &= normalize(v, r) == 0;
-        } else if (stage_ != Stage::Ready) {
-            // X follows the fitted joystick even when the left stop is visited
-            // first. The two Y axes still learn their positive (up) direction.
-            if (!polarity_[i] && std::abs(v - r.center) >= kTravel)
-                polarity_[i] = i == 0 ? board::kLeftXPolarity : (v > r.center ? 1 : -1);
-            if ((v - r.positive) * polarity_[i] > 0) r.positive = int16_t(v);
-            if ((v - r.negative) * polarity_[i] < 0) r.negative = int16_t(v);
-            still &= std::abs(v - r.center) <= 80;
+        const auto &r = cal_[i];
+        const int low = std::min(previous_[i], latest_[i]);
+        const int high = std::max(previous_[i], latest_[i]);
+        const int median = std::max(low, std::min(adc[i], high));
+        previous_[i] = latest_[i];
+        latest_[i] = adc[i];
+        // Reject one-sample excursions. Return to neutral on the first
+        // physical center sample, without waiting out the filter tail.
+        const int raw = normalize(adc[i], r);
+        out.rawCentered &= raw == 0;
+        if (!raw) {
+            filtered_[i] = previous_[i] = adc[i];
+        } else if (std::abs(normalize(median, r)) == 255) {
+            filtered_[i] = median;
         } else {
-            // Do not let the smoothing tail send another thrust command
-            // after a physical return to neutral.
-            const int raw = normalize(adc[i], r);
-            const bool atRest = raw == 0;
-            // The integer filter otherwise sticks one count short at a
-            // calibrated endpoint, and the jitter gate can hide full travel.
-            if (atRest || std::abs(raw) == 255) filtered_[i] = adc[i];
-            // Suppress jitter before mixing. Applying a tolerance separately
-            // to M1/M4 would leave different duties on a straight course.
-            const int value = normalize(filtered_[i], r);
-            if (value == 0 || std::abs(value) == 255 || value * sticks_[i] < 0
-                || std::abs(value - sticks_[i]) >= 3) sticks_[i] = value;
-            out.sticks[i] = sticks_[i];
-            still &= atRest;
+            filtered_[i] += (median - filtered_[i]) / 2;
         }
+        const int value = normalize(filtered_[i], r);
+        if (!value || std::abs(value) == 255 || value * sticks_[i] < 0
+            || std::abs(value - sticks_[i]) >= 3) sticks_[i] = value;
     }
-    if (!still) {
-        stillSince_ = now;
-        anchor_ = filtered_;
-    }
-    out.centered = still && now - stillSince_ >= kCenterMs;
-    if (stage_ == Stage::Center && out.centered) {
-        if (!saved_) {
-            for (unsigned i = 0; i < 3; ++i) {
-                const auto c = int16_t(filtered_[i]);
-                cal_[i] = {c, c, c};
-            }
-        }
-        stage_ = saved_ ? Stage::Ready : Stage::Travel;
-    } else if (stage_ == Stage::Travel && out.centered && validCalibration(cal_)) {
-        stage_ = Stage::Confirm;
-    }
-    out.valid = stage_ == Stage::Ready;
+    out.sticks = sticks_;
+    out.centered = sticks_ == Axes{};
 }
 
-Action Panel::buttons(uint32_t now, const Sample &raw, Input &out) {
+Action Panel::calibrate(uint32_t now, const Axes &adc, Input &out) {
+    const uint32_t elapsed = now - heldSince_;
+    out.calibrationProgress = elapsed * 100 / kLongMs;
+    // Use the end of the hold so the operator can release both sticks first.
+    if (elapsed >= sampleAt_) {
+        samples_[count_++ % samples_.size()] = adc;
+        // Schedule against the hold clock so 7-8 ms scans don't drift
+        // into a 14-16 ms sampling period and lose half the window.
+        sampleAt_ = (elapsed / 10 + 1) * 10;
+    }
+    if (elapsed < kLongMs) return Action::None;
+    hold_ = Hold::Done;
+    out.calibrationProgress = 0;
+    if (count_ < 21) return Action::Unstable;
+    const auto length = std::min<size_t>(count_, samples_.size());
+    Calibration candidate = cal_;
+    for (unsigned axis = 0; axis < 3; ++axis) {
+        std::array<int, 41> values;
+        for (unsigned i = 0; i < length; ++i) values[i] = samples_[i][axis];
+        std::sort(values.begin(), values.begin() + length);
+        const int middle = values[length / 2];
+        // Reject moving sticks, while ignoring a few isolated ADC glitches.
+        if (values[length - 1 - length / 10] - values[length / 10] > 240 ||
+            std::abs(adc[axis] - middle) > 320)
+            return Action::Unstable;
+        candidate[axis].center = int16_t(middle);
+    }
+    if (!validCalibration(candidate)) return Action::Unstable;
+    restoreCalibration(candidate);
+    out.sticks = {};
+    out.centered = true;
+    return Action::Save;
+}
+
+Action Panel::buttons(uint32_t now, const Sample &raw, Input &out, Page page) {
     const bool aEdge = a_.update(now, raw.a);
     const bool bEdge = b_.update(now, raw.b);
     const bool fEdge = func_.update(now, raw.func);
@@ -171,9 +180,23 @@ Action Panel::buttons(uint32_t now, const Sample &raw, Input &out) {
         hold_ = Hold::None;
         return tap ? Action::Speed : Action::None;
     }
-    if (!out.valid && stage_ != Stage::Confirm) released_ = false;
+    if (!out.valid) {
+        released_ = false;
+        hold_ = Hold::None;
+    }
     if (!released_) return Action::None;
-    if (fEdge && func_.state && out.valid) {
+    if (page == Page::Test && out.taps[3] && !raw.func && !func_.state && hold_ == Hold::None) {
+        hold_ = Hold::Calibrate;
+        heldSince_ = a_.since;
+        count_ = 0;
+        sampleAt_ = 1500;
+    }
+    if (hold_ == Hold::Calibrate) {
+        if (page == Page::Test && raw.a && !raw.func && !func_.state)
+            return calibrate(now, raw.adc, out);
+        hold_ = Hold::Done;
+    }
+    if (fEdge && func_.state && hold_ == Hold::None) {
         hold_ = Hold::Func;
         heldSince_ = func_.since;
     }
@@ -204,17 +227,12 @@ Action Panel::buttons(uint32_t now, const Sample &raw, Input &out) {
     return Action::None;
 }
 
-Input Panel::sample(uint32_t now, const Sample &raw) {
+Input Panel::sample(uint32_t now, const Sample &raw, Page page) {
     Input out;
     out.aDown = raw.a;
     out.stopDown = raw.stop;
     readSticks(now, raw.adc, out);
-    out.action = buttons(now, raw, out);
-    if (out.action == Action::KeyA && stage_ == Stage::Confirm && out.centered) {
-        out.action = Action::Save;
-        saved_ = true;
-        stage_ = Stage::Ready;
-    }
+    out.action = buttons(now, raw, out, page);
     return out;
 }
 }  // namespace rc

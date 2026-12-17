@@ -25,10 +25,35 @@ Screen render(const ScreenState &state, const char *name = nullptr) {
 bool same(const Screen &a, const Screen &b) {
     return std::memcmp(a.pixels, b.pixels, sizeof(a.pixels)) == 0;
 }
+
+void checkCalibration(ScreenState s) {
+    s.sticks = {24, -18, 0};
+    s.keys = {false, false, false, true};
+    s.keyCounts[3]++;
+    s.calibrationProgress = 32;
+    const auto early = render(s);
+    s.calibrationProgress = 75;
+    assert(!same(early, render(s, "page-calibrating")));
+    s.calibrationProgress = 0;
+    s.keys = {};
+    s.sticks = {};
+    s.notice = Notice::Calibrated;
+    const auto saved = render(s, "page-calibrated");
+    s.notice = Notice::Unstable;
+    const auto unstable = render(s);
+    assert(!same(saved, unstable));
+    s.notice = Notice::CalibrationFailed;
+    assert(!same(unstable, render(s)));
+}
 }  // namespace
 
 int main() {
     ScreenState s;
+    assert(s.stage == Stage::Starting);
+    const auto startup = render(s);
+    s.stage = Stage::Fault;
+    const auto fault = render(s);
+    assert(!same(startup, fault));
     s.stage = Stage::Ready;
     s.health = Health::Ready;
     s.centered = true;
@@ -88,6 +113,7 @@ int main() {
     assert(!same(untouched, render(s)));
     s.keys = {false, true, false, true};
     render(s, "page-test");
+    checkCalibration(s);
     s.keyCounts.fill(999);
     s.keys.fill(true);
     render(s);
@@ -98,7 +124,13 @@ int main() {
     const auto selected = render(s);
     assert(!same(selected, defaultDirections));
     s.directionMask = 2;
-    assert(!same(selected, render(s, "page-direction")));
+    const auto changed = render(s);
+    assert(!same(selected, changed));
+    s.selectedMotor = 3;
+    const auto wire = render(s);
+    assert(!same(changed, wire));
+    s.wiredSwapped = true;
+    assert(!same(wire, render(s, "page-direction")));
     for (auto notice : {Notice::Saved, Notice::SaveFailed}) {
         s.notice = notice;
         render(s);
@@ -117,5 +149,5 @@ int main() {
     const auto alert = render(s);
     s.pageProgress = 0;
     assert(same(alert, render(s)));   // Hold progress cannot obscure the stop notice.
-    std::puts("PASS: three LCD pages, fresh readings, local settings, key counters and safety overlays");
+    std::puts("PASS: three LCD pages, readings, calibration, directions, RS485, keys and safety overlays");
 }

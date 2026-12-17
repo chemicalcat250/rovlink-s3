@@ -19,16 +19,18 @@ Remote remote;
 constexpr char kNamespace[] = "rc-v33";
 constexpr char kCalKey[] = "axes-v1";
 constexpr char kDirectionKey[] = "motor-flips";
+constexpr char kWiredKey[] = "uart0-swap";
 uint32_t sampledAt, loggedAt;
-uint32_t displayedAt, failedAt;
-bool lcdStarted, saveFailed;
+uint32_t displayedAt;
+bool lcdStarted;
 Keys pressed{};
 
-Calibration loadSettings(unsigned &directions) {
+Calibration loadSettings() {
     Preferences prefs;
     Calibration cal{};
     if (prefs.begin(kNamespace, true)) {
-        directions = prefs.getUChar(kDirectionKey, 0);
+        remote.loadDirections(prefs.getUChar(kDirectionKey, 0));
+        remote.loadWiredSwap(prefs.getBool(kWiredKey, false));
         if (prefs.getBytesLength(kCalKey) == sizeof(cal))
             prefs.getBytes(kCalKey, cal.data(), sizeof(cal));
         prefs.end();
@@ -36,12 +38,23 @@ Calibration loadSettings(unsigned &directions) {
     return cal;
 }
 
-bool saveDirections(unsigned mask) {
+bool saveSetting(const char *key, uint8_t value) {
     Preferences prefs;
     if (!prefs.begin(kNamespace, false)) return false;
-    const auto written = prefs.putUChar(kDirectionKey, uint8_t(mask));
+    const auto written = prefs.putUChar(key, value);
     prefs.end();
     return written == 1;
+}
+
+// Swap only the TTL side of the RS-485 adapter. Detach both old signals
+// before reusing the previous TX pin for RX. No UART polarity inversion.
+bool configureWired(bool swapped) {
+    Serial0.end();
+    const auto pins = board::wiredPins(swapped);
+    Serial0.setRxBufferSize(512);
+    Serial0.begin(board::kBaud, SERIAL_8N1, pins.rx, pins.tx);
+    Serial0.setDebugOutput(false);
+    return bool(Serial0);
 }
 
 bool saveCalibration(const Calibration &cal) {
@@ -87,12 +100,14 @@ void drain(HardwareSerial &serial, Link port, uint32_t now) {
 }
 
 void report(const Sample &raw, const Input &in) {
-    constexpr const char *stages[] = {"CENTER", "TRAVEL", "CONFIRM", "READY"};
+    constexpr const char *stages[] = {"STARTING", "READY", "ADC_FAULT"};
     constexpr const char *states[] = {"CONNECTING", "READY", "BUSY", "LOCKED", "PWM_FAULT"};
     const char *state = remote.selfTest() ? "SELFTEST" :
         remote.page() == Page::Direction ? "DIRECTION" : states[unsigned(remote.health())];
-    logUsb("%s %s %s flips=%u armed=%u cap=%d ADC=%d,%d,%d right/fwd/up=%d,%d,%d neutral=%u keys=%u%u%u%u\n",
-           linkName(remote.port()), state, stages[unsigned(panel.stage())], remote.directionMask(),
+    const auto pins = board::wiredPins(remote.wiredSwapped());
+    logUsb("%s %s %s 485=TX%u/RX%u flips=%u armed=%u cap=%d ADC=%d,%d,%d right/fwd/up=%d,%d,%d neutral=%u keys=%u%u%u%u\n",
+           linkName(remote.port()), state, stages[unsigned(panel.stage())], unsigned(pins.tx),
+           unsigned(pins.rx), remote.directionMask(),
            unsigned(remote.armed()), remote.speedLimit(), raw.adc[0], raw.adc[1], raw.adc[2],
            in.sticks[0], in.sticks[1], in.sticks[2], unsigned(in.centered),
            unsigned(raw.stop), unsigned(raw.b), unsigned(raw.func), unsigned(raw.a));
@@ -103,9 +118,8 @@ void setup() {
     Serial.begin(115200);
     Serial.setTxTimeoutMs(0);
     esp_log_level_set("*", ESP_LOG_NONE);
-    Serial0.setRxBufferSize(512);
-    Serial0.begin(board::kBaud, SERIAL_8N1, board::kWiredRx, board::kWiredTx);
-    Serial0.setDebugOutput(false);
+    const auto saved = loadSettings();
+    if (!configureWired(remote.wiredSwapped())) logUsb("UART0 startup failed\n");
     Serial1.setRxBufferSize(512);
     Serial1.begin(board::kBaud, SERIAL_8N1, board::kRadioRx, board::kRadioTx);
 
@@ -115,16 +129,9 @@ void setup() {
         pinMode(pin, INPUT_PULLUP);
     analogReadResolution(12);
     analogSetAttenuation(ADC_11db);
-    unsigned directions = 0;
-    const auto saved = loadSettings(directions);
     const Sample boot = readPanel();
     const bool corrected = panel.begin(millis(), boot, saved);
-    remote = Remote(boot, corrected);
-    remote.loadDirections(directions);
-    if (corrected) {
-        saveFailed = !saveCalibration(panel.calibration());
-        failedAt = millis();
-    }
+    if (corrected && !saveCalibration(panel.calibration())) logUsb("X polarity correction not saved\n");
     lcdStarted = beginLcd();
     if (lcdStarted) remote.enableTelemetry();
     else logUsb("LCD startup failed\n");
@@ -132,14 +139,22 @@ void setup() {
 
 void loop() {
     const uint32_t now = millis();
-    drain(Serial0, Link::Wired, now);
+    if (remote.port() == Link::Wired) drain(Serial0, Link::Wired, now);
     drain(Serial1, Link::Radio, now);
     if (now - sampledAt >= 5) {
         sampledAt = now;
         const Sample raw = readPanel();
-        const Input in = panel.sample(now, raw);
+        const auto oldCalibration = panel.calibration();
+        const Input in = panel.sample(now, raw, remote.page());
         const auto oldDirections = remote.directionMask();
-        if (const char *cmd = remote.tick(now, in)) {
+        const bool oldSwap = remote.wiredSwapped();
+        const Link oldPort = remote.port();
+        const char *cmd = remote.tick(now, in);
+        if (oldPort != remote.port()) {
+            if (remote.port() == Link::Radio) Serial0.end();
+            else if (!configureWired(remote.wiredSwapped())) logUsb("UART0 startup failed\n");
+        }
+        if (cmd) {
             auto &uart = remote.port() == Link::Radio ? Serial1 : Serial0;
             char line[40];
             const int n = std::snprintf(line, sizeof(line), "%s\n", cmd);
@@ -147,13 +162,20 @@ void loop() {
             logUsb("%s TX %s\n", linkName(remote.port()), cmd);
         }
         if (oldDirections != remote.directionMask()) {
-            remote.directionSaved(saveDirections(remote.directionMask()), now);
+            remote.directionSaved(saveSetting(kDirectionKey, remote.directionMask()), now);
+        }
+        if (oldSwap != remote.wiredSwapped()) {
+            const bool wired = remote.port() == Link::Wired;
+            const bool ok = (!wired || configureWired(remote.wiredSwapped())) &&
+                            saveSetting(kWiredKey, remote.wiredSwapped());
+            if (!ok && wired) configureWired(oldSwap);
+            remote.directionSaved(ok, now);
         }
         if (in.action == Action::Save) {
             const bool ok = saveCalibration(panel.calibration());
-            saveFailed = !ok;
-            failedAt = now;
-            logUsb("calibration %s\n", ok ? "saved" : "RAM only - NVS write failed");
+            if (!ok) panel.restoreCalibration(oldCalibration);
+            remote.calibrationSaved(ok, now);
+            logUsb("calibration %s\n", ok ? "saved" : "restored - NVS write failed");
         }
         digitalWrite(board::kLed, remote.led(now, panel.stage()) ? HIGH : LOW);
         // Keep brief taps visible for one full refresh in the bench test.
@@ -169,8 +191,6 @@ void loop() {
                 state.keys = pressed;
                 pressed = {};
             }
-            if (now - failedAt >= 2500 || state.armed) saveFailed = false;
-            state.saveFailed = saveFailed;
             postLcd(state);
         }
         if (now - loggedAt >= 400 || in.action != Action::None) {

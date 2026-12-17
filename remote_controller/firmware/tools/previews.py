@@ -25,4 +25,4 @@ def preview(filename, names, scale=3):
 if __name__ == "__main__":
     preview("lcd-preview.png", ["info", "test", "direction"])
     preview("lcd-status.png", ["active", "zero", "wait"])
-    preview("lcd-selftest.png", ["test"])
+    preview("lcd-selftest.png", ["test", "calibrating", "calibrated"])
