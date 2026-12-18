@@ -13,6 +13,7 @@ ScreenState snapshot(const Remote &remote, const Panel &panel, const Sample &raw
     ScreenState s;
     s.link = remote.port();
     s.health = remote.health();
+    s.benchReplies = remote.benchReplies();
     s.stage = panel.stage();
     s.page = remote.page();
     s.notice = remote.notice(now);
@@ -38,6 +39,25 @@ ScreenState snapshot(const Remote &remote, const Panel &panel, const Sample &raw
 
 namespace {
 using art::Mask;
+// 台架测试, 状态包. Same Noto Sans SC 12 px, weight 650 and 2-bit masks as Labels.h.
+constexpr uint8_t benchLabelData[] = {
+    0,1,0,0,0,0,0,0,0,0,0,0,224,0,0,3,85,129,246,15,76,2,176,2,
+    29,29,252,239,255,64,13,119,195,2,156,209,1,30,56,59,52,0,215,221,64,254,191,253,
+    255,31,202,94,14,203,117,119,30,192,66,86,0,231,125,170,66,115,221,93,135,122,0,0,
+    0,4,48,0,0,92,119,195,245,47,224,255,47,255,255,127,16,215,221,112,48,10,40,0,
+    11,208,111,0,220,118,55,28,140,2,10,192,2,222,125,64,211,69,12,127,235,137,255,191,
+    248,49,248,161,168,66,211,251,246,225,0,44,5,12,16,88,130,184,36,4,56,0,0,0,
+    0,0,0,0,0,0,0,0,0,
+};
+constexpr Mask benchLabel{47,13,benchLabelData};
+constexpr uint8_t replyLabelData[] = {
+    0,0,0,0,0,0,0,0,0,208,192,9,0,52,0,64,2,0,212,192,41,0,120,0,
+    128,7,4,237,192,17,252,255,255,224,255,63,248,254,127,0,237,1,184,0,40,208,229,23,
+    0,139,7,232,255,40,224,208,3,228,122,110,208,192,44,248,224,3,104,176,164,208,234,44,
+    221,176,10,96,118,36,208,85,30,208,56,29,116,163,116,208,0,80,208,29,120,104,87,174,
+    208,1,180,208,10,96,24,255,87,128,255,127,
+};
+constexpr Mask replyLabel{36,12,replyLabelData};
 using Color = uint16_t;
 constexpr Color navy = 0x0863, panel = 0x1106, band = 0x0968, track = 0x29e9;
 constexpr Color white = 0xffff, muted = 0xa63b, aqua = 0x36fd, mint = 0x46f5;
@@ -114,6 +134,10 @@ struct Painter {
             label(4, 8, test ? art::selfTest : art::direction, white);
             const auto tag = test ? link : art::local;
             label(124 - tag.w, 8, tag, aqua);
+        } else if (s.health == Health::Bench && !s.stopping) {
+            bar(4, 6, 5, 5, mint);
+            label(12, 8, link, white);
+            label(124 - benchLabel.w, 8, benchLabel, mint);
         } else {
             const bool ready = s.health == Health::Ready && !s.stopping;
             bar(4, 6, 5, 5, ready ? mint : amber);
@@ -307,7 +331,12 @@ struct Painter {
         }
 
         bar(0, 98, 128, 30, panel);
-        if (s.armed) {
+        if (s.health == Health::Bench) {
+            label(5, 105, replyLabel, white);
+            std::snprintf(value, sizeof(value), "%lu", static_cast<unsigned long>(s.benchReplies));
+            number(123, 105, value, mint, art::tiny);
+            middle(120, s.wiredSwapped ? art::wireSwapped : art::wireNormal, aqua);
+        } else if (s.armed) {
             label(4, 105, art::killKey, red);
             label(76, 105, art::stopKeys, white);
             middle(120, art::speedPage, aqua);

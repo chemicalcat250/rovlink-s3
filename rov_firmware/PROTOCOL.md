@@ -13,7 +13,7 @@ RS485 使用[半双工方向控制](README.md#rs485-方向控制)。主板收到
 | `HELLO` | `ACK,HELLO` |
 | `PING` | `PONG` |
 | `STATUS` | `STATUS,M1,ON,100,F;M2,OFF,0,F;M4,OFF,0,F;ESTOP,0`。每台依次为运行状态、设定占空比、逻辑方向 |
-| `LINK` | `LINK,<owner>,<pwm>`。控制端为 `NONE`、`LORA` 或 `RS485`，PWM 为 `READY` 或 `PWM_FAULT` |
+| `LINK` | `LINK,<owner>,<pwm>`。控制端为 `NONE`、`LORA` 或 `RS485`，PWM 为 `READY` 或 `PWM_FAULT`。仅禁用电机的 `rov-link-test` 环境返回 `LINK,NONE,BENCH` |
 | `MOVE,STOP` | `OK,MOTION,STOP`。整机滑行停止，释放控制权 |
 | `ESTOP` | `OK,ESTOP`。整机滑行停止，释放控制权并锁定驱动 |
 | `RESET` | `OK,RESET`。整机保持停止，释放控制权并解除急停锁定 |

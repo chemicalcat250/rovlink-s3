@@ -13,6 +13,7 @@ struct ScreenState {
     Notice notice = Notice::None;
     unsigned zeroMask = 0;
     int cap = Remote::kLimits.back();
+    uint32_t benchReplies = 0;
     bool armed = false, centered = false, stopping = false, emergency = false;
     bool wiredSwapped = false, selfTest = false;
     unsigned pageProgress = 0, calibrationProgress = 0;
@@ -33,6 +34,7 @@ struct Screen {
 };
 
 bool beginLcd();
+uint32_t lcdFrames();
 void postLcd(const ScreenState &state);
 
 }  // namespace rc

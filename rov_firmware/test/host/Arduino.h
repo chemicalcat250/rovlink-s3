@@ -5,6 +5,7 @@
 #include <string>
 
 constexpr uint8_t OUTPUT = 1;
+constexpr uint8_t INPUT = 2;
 constexpr uint8_t LOW = 0;
 constexpr uint32_t SERIAL_8N1 = 0x800001c;
 
@@ -31,6 +32,7 @@ struct HardwareSerial {
     explicit operator bool() const { return driverReady && baud != 0; }
 
     void setRxBufferSize(unsigned) {}
+    void end() { baud = 0; }
 
     void begin(uint32_t speed, uint32_t config, uint8_t receive, uint8_t transmit) {
         baud = speed;

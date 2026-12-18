@@ -70,6 +70,20 @@ int main() {
     t.range = {0.68f, now, true};
     t.temperature = {21.6f, now, true};
     const auto idle = render(s, "page-info");
+    s.health = Health::Bench;
+    s.wiredSwapped = true;
+    s.benchReplies = 42;
+    const auto bench = render(s, "page-bench");
+    assert(!same(idle, bench) && bench.pixels[6 * 128 + 4] == 0x46f5);
+    s.cap = 80;
+    s.centered = false;
+    assert(same(bench, render(s)));  // No speed or arm prompts during bench tests.
+    s.benchReplies = UINT32_MAX;
+    assert(!same(bench, render(s)));
+    s.health = Health::Ready;
+    s.wiredSwapped = false;
+    s.cap = 255;
+    s.centered = true;
     t.depthRelative = true;
     const auto depthOnly = render(s);
     assert(!same(idle, depthOnly));

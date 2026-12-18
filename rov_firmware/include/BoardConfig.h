@@ -24,7 +24,7 @@ struct UartPins {
     uint32_t baud;
 };
 
-constexpr UartPins kRs485{44, 43, 115200};
+constexpr UartPins kRs485{43, 44, 115200};  // Module RO -> RX43, DI <- TX44
 constexpr uint8_t kRs485En = 17;  // UART0 RTS drives EN: high TX, low RX.
 constexpr UartPins kLoRa{5, 4, 115200};
 constexpr UartPins kUltrasonic{1, 2, 115200};

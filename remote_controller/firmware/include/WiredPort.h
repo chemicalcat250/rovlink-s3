@@ -2,8 +2,11 @@
 
 #include <Arduino.h>
 #include "RemoteBoard.h"
+#include "../../../common/Rs485Tx.h"
 
 namespace rc {
+
+inline Rs485Tx wiredTx;
 
 // Keep the transceiver listening when UART0 does not own its direction pin.
 inline void holdWiredReceive() {
@@ -14,6 +17,7 @@ inline void holdWiredReceive() {
 inline void stopWired() {
     // Do not detach RTS in the middle of a command when changing links.
     if (Serial0) Serial0.flush(true);
+    wiredTx.releaseIfIdle();
     Serial0.end();
     holdWiredReceive();
     // A saved swap can make the ROM's TX pin the new RX pin.
@@ -31,7 +35,8 @@ inline bool configureWired(bool swapped) {
     // RTS for a write and lowers it after the last stop bit (TX_DONE).
     if (Serial0 && Serial0.setHwFlowCtrlMode(UART_HW_FLOWCTRL_DISABLE) &&
         Serial0.setMode(UART_MODE_RS485_HALF_DUPLEX) &&
-        Serial0.setPins(-1, -1, -1, board::kWiredEn)) return true;
+        Serial0.setPins(-1, -1, -1, board::kWiredEn) &&
+        wiredTx.begin(pins.tx, board::kWiredEn)) return true;
 
     stopWired();  // Never use a partially configured UART for commands.
     return false;

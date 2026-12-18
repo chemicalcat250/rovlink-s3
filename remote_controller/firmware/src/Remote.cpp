@@ -136,9 +136,12 @@ void Remote::onLine(const char *p, uint32_t now) {
         next = Op::LinkInfo;
         break;
     case Op::LinkInfo:
-        if (!parseLink(p, linkHealth_)) return;
+        if (port_ == Link::Wired && equal(p, "LINK,NONE,BENCH")) linkHealth_ = Health::Bench;
+        else if (!parseLink(p, linkHealth_)) return;
         if (linkHealth_ != Health::Ready) {
-            health_ = linkHealth_;
+            // Bench requires a complete STATUS confirming all outputs are off.
+            if (linkHealth_ != Health::Bench) health_ = linkHealth_;
+            else if (health_ != Health::Bench) health_ = Health::Connecting;
             armed_ = false;
         }
         next = Op::Status;
@@ -163,6 +166,7 @@ void Remote::onLine(const char *p, uint32_t now) {
         } else {
             health_ = locked ? Health::Locked : linkHealth_;
             if (outputs != Axes{} && !locked) health_ = Health::Busy;
+            if (health_ == Health::Bench) ++benchReplies_;
             if (health_ != Health::Ready) armed_ = false;
         }
         break;
@@ -288,7 +292,8 @@ void Remote::action(uint32_t now, const Input &in) {
     else if (health_ != Health::Ready || !in.valid || !in.centered || stopping())
         blockArm_ = true;
 
-    const bool idle = health_ == Health::Ready && !armed_ && !claimed_ && !stopping() && !pendingTest_;
+    const bool idle = (health_ == Health::Ready || health_ == Health::Bench) &&
+                      !armed_ && !claimed_ && !stopping() && !pendingTest_;
     const bool freshStatus = now - lastStatus_ < 1500;
     if (in.action == Action::Emergency || (in.action == Action::KeyStop && !idle) ||
         (in.stopDown && health_ == Health::Busy)) {
@@ -326,7 +331,7 @@ void Remote::action(uint32_t now, const Input &in) {
         if (idle && in.valid && in.action == Action::KeyA) show(Notice::Center, now);
         return;
     }
-    if (health_ == Health::Locked && in.action == Action::Reset && !armed_) {
+    if (health_ == Health::Locked && linkHealth_ != Health::Bench && in.action == Action::Reset && !armed_) {
         resetRequested_ = true;
     }
     if (health_ != Health::Ready || claimed_) return;
@@ -375,7 +380,8 @@ void Remote::schedule(uint32_t now, const Target &target) {
     }
     // Only use spare request slots. Never queue reads behind a changing
     // stick, a status check or a pending reset. STOP still preempts.
-    if (op_ == Op::Idle && pollSensors_ && unsupported_ != 7 && health_ == Health::Ready
+    if (op_ == Op::Idle && pollSensors_ && unsupported_ != 7 &&
+        (health_ == Health::Ready || health_ == Health::Bench)
         && now - lastDrive_ >= 180 && now - lastPoll_ >= (port_ == Link::Radio ? 300U : 90U)) {
         constexpr Op polls[] = {Op::PollDepth, Op::PollRange, Op::PollImu};
         while (unsupported_ & (1U << nextPoll_)) nextPoll_ = (nextPoll_ + 1) % 3;
@@ -440,7 +446,7 @@ bool Remote::led(uint32_t now, Stage stage) const {
         return elapsed / 300 <= gear_ && elapsed % 300 < 150;
     }
     if (armed_) return true;
-    if (health_ == Health::Ready) return now % 1000 < 100;
+    if (health_ == Health::Ready || health_ == Health::Bench) return now % 1000 < 100;
     if (health_ == Health::Busy) return now % 1000 < 700;
     return false;
 }

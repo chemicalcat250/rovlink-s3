@@ -14,7 +14,7 @@
 | M2 垂直推进器 | A 41，B 42 | 16，17 | 方向反转，20 kHz、8 位 PWM |
 | M3 备用 | A 16，B 15 | 36，37 | GPIO 双低 |
 | M4 右侧水平推进器 | A 7，B 6 | 38，39 | 20 kHz、8 位 PWM |
-| RS485 模块 | TX0 43，RX0 44，EN 17 | 21，20，35 | 115200、8N1，UART0 的 RTS 控制 EN |
+| RS485 模块 | TX0 44，RX0 43，EN 17 | 20，21，35 | 115200、8N1，UART0 的 RTS 控制 EN |
 | LoRa 模块 | TX1 4，RX1 5 | 41，40 | 115200、8N1，透明传输 |
 | DYP-L08 UART 受控版 | TX2 2，RX2 1 | 18，19 | 115200、8N1，5 V TTL 经电平转换 |
 | Yabo IMU、WT-DP03 水压探头 | SDA 8，SCL 9 | 33，30 | 同一条 3.3 V I²C 总线，7 位地址分别为 `0x23`、`0x76` |
@@ -29,17 +29,25 @@
 
 V2 使用高电平发送、低电平接收的半双工模块。**先断电，分别接好本机模块 EN，再更新主板和遥控器固件。** 两根 EN 线彼此独立，不接到开发板复位脚。遥控器 V3.3 原版 PCB 上第 5 脚 EN 未布线，需补线。
 
-| 接口 | 遥控器 | 机器人主板 |
+商家提供的 MAX485 电路图中，模块 TXD 连芯片 RO（输出），RXD 连芯片 DI（输入）。两端实测通信的映射均为 **TX44 RX43**。正式遥控器若保存过引脚设置，请核对方向页。
+
+| 接口 | 遥控器 V3.3 | 机器人主板（默认配置所需接法） |
 | --- | --- | --- |
-| ESP32 → 模块输入（图中 TXD / DI） | 默认 GPIO43 → TTL485 第 2 脚 | GPIO43 → TXD |
-| ESP32 ← 模块输出（图中 RXD / RO） | 默认 GPIO44 ← TTL485 第 3 脚 | GPIO44 ← RXD |
+| ESP32 → 模块输入 RXD / DI | GPIO44 → TTL485 第 3 脚 | GPIO44 → RXD |
+| ESP32 ← 模块输出 TXD / RO | GPIO43 ← TTL485 第 2 脚 | GPIO43 ← TXD |
 | ESP32 → 本机模块 EN | GPIO6（插座第 39 脚）→ TTL485 第 5 脚 | GPIO17（CN3B，插座第 35 脚）→ EN |
 
 两端各自与本机模块共地，差分线 A 接 A、B 接 B。按模块的信号方向核对 TXD 和 RXD 丝印。GPIO6 在机器人主板上用于 M4，GPIO17 在遥控器上用于 STOP，请区分两块板的引脚。
 
+GPIO44 与板载串口桥共线。两板用原生 USB 调试，UART 插口留空。共用的 [Rs485Tx.h](../common/Rs485Tx.h) 在发送时开启 GPIO44 的 3 档驱动，确认 UART 发完且 EN 回低后释放输出。数字通信测试无法测出争用电流。
+
 启动时保持 EN 为低。进入 [UART 半双工模式](https://docs.espressif.com/projects/esp-idf/en/latest/esp32s3/api-reference/peripherals/uart.html)后，驱动在发送时拉高 EN，最后一位发完后拉低。主板在收到请求后先执行命令，回包前预留 2 ms 换向。若串口或方向控制初始化失败，主板禁用 RS485，LoRa 可独立使用。
 
-保持推进器动力断开。主板原生 USB 启动日志应显示 `RS485 RX=44 TX=43 EN=17 HALF_DUPLEX`。遥控器选择 RS485 后应收到 `ACK,HELLO`。用逻辑分析仪检查两路 EN，空闲时都为低，请求时只有 GPIO6 为高，回复时只有 GPIO17 为高。
+保持推进器动力断开。主板原生 USB 启动日志应显示 `RS485 RX=43 TX=44 EN=17 HALF_DUPLEX`。遥控器选择 RS485 后应收到 `ACK,HELLO`。用逻辑分析仪检查两路 EN，空闲时都为低，请求时只有 GPIO6 为高，回复时只有 GPIO17 为高。
+
+### 屏幕联调
+
+在本目录用 `pio run -e rov-link-test` 构建台架版，遥控器配套 `rc-link-test`。保留仓库根目录的 `common` 文件夹。此环境不初始化推进器 PWM，保持八个电机引脚低，拒绝两路驱动命令。主板对 `LINK` 回复 `LINK,NONE,BENCH`，每秒通过原生 USB 打印请求、已交给 UART 的回复、帧错误计数。默认环境 `esp32-s3-n16r8` 仍是带电机控制的正式版。
 
 ### DX-LR22 模块配置
 

@@ -34,6 +34,10 @@ Sample raw{};
 bool usePanel = false;
 std::vector<std::string> logLines;
 bool dropRadioReply = false;
+bool wiredConnected = true;
+#if ROV_LINK_TEST
+std::vector<std::string> replies;
+#endif
 
 HardwareSerial &port(Link link) { return link == Link::Radio ? Serial1 : Serial0; }
 
@@ -47,8 +51,15 @@ void pump(unsigned duration, Action action = Action::None) {
     for (unsigned i = 0; i < duration; ++i) {
         for (Link link : {Link::Wired, Link::Radio}) {
             auto &bytes = port(link).sent;
-            if (!dropRadioReply || link == Link::Wired)
-                for (unsigned char b : bytes) remote.receive(link, b, now);
+            if (link == Link::Wired ? wiredConnected : !dropRadioReply) {
+                for (unsigned char b : bytes) {
+#if ROV_LINK_TEST
+                    if (const char *line = remote.receive(link, b, now)) replies.emplace_back(line);
+#else
+                    remote.receive(link, b, now);
+#endif
+                }
+            }
             bytes.clear();
         }
         if (now % 5 == 0) {
@@ -61,7 +72,7 @@ void pump(unsigned duration, Action action = Action::None) {
             }
             if (const char *cmd = remote.tick(now, input)) {
                 logLines.emplace_back(cmd);
-                inject(remote.port(), cmd);
+                if (remote.port() != Link::Wired || wiredConnected) inject(remote.port(), cmd);
             }
         }
         if (now % 40 == 0) {
@@ -102,6 +113,47 @@ bool sent(const std::string &cmd) {
     return std::find(logLines.begin(), logLines.end(), cmd) != logLines.end();
 }
 
+#if ROV_LINK_TEST
+void testBench() {
+    assert(remote.port() == Link::Wired && remote.wiredSwapped());
+    remote.enableTelemetry();
+    auto checkSession = [] {
+        pump(1800);
+        assert(remote.health() == Health::Bench && !remote.armed());
+        assert(sent("HELLO") && sent("LINK") && sent("STATUS"));
+        assert(replies.size() >= 3 && replies[0] == "ACK,HELLO" &&
+               replies[1] == "LINK,NONE,BENCH" &&
+               replies[2] == "STATUS,M1,OFF,0,F;M2,OFF,0,F;M4,OFF,0,F;ESTOP,0");
+        const auto before = remote.benchReplies();
+        const auto sample = remote.telemetry().yaw.sampled;
+        pump(1500);
+        assert(remote.benchReplies() > before && remote.health() == Health::Bench);
+        assert(sent("SENS,DEPTH") && sent("SENS,RANGE") && sent("SENS,IMU"));
+        const auto &t = remote.telemetry();
+        assert(t.depth.fresh(now) && t.temperature.value == 20);
+        assert(t.range.fresh(now) && t.range.value == 0.64f);
+        assert(t.yaw.fresh(now) && t.yaw.sampled > sample);
+        pump(50, Action::Arm);
+        assert(!remote.armed());
+        joystick({255, 255, 255});
+        joystick({});
+        assert(!remote.armed() && remote.health() == Health::Bench);
+        for (const auto &cmd : logLines)
+            assert(cmd == "HELLO" || cmd == "LINK" || cmd == "STATUS" || cmd.rfind("SENS,", 0) == 0);
+        expect(0, 0, 0);
+    };
+    checkSession();
+    wiredConnected = false;
+    pump(3200);
+    assert(remote.health() == Health::Connecting && !remote.armed());
+    assert(!remote.telemetry().yaw.fresh(now));
+    expect(0, 0, 0);
+    logLines.clear();
+    replies.clear();
+    wiredConnected = true;
+    checkSession();
+}
+#else
 void testFromPanel(const Calibration &cal, const Axes &center) {
     usePanel = true;
     raw = {};
@@ -311,17 +363,17 @@ void testPages() {
     press(raw.b);
     assert(remote.selectedMotor() == 2);
     press(raw.b);
-    assert(remote.selectedMotor() == 3 && !remote.wiredSwapped());
+    assert(remote.selectedMotor() == 3 && remote.wiredSwapped());
     press(raw.a);
-    assert(remote.wiredSwapped() && remote.directionMask() == 1);
-    remote.directionSaved(false, now);
     assert(!remote.wiredSwapped() && remote.directionMask() == 1);
+    remote.directionSaved(false, now);
+    assert(remote.wiredSwapped() && remote.directionMask() == 1);
     press(raw.a);
     remote.directionSaved(true, now);
-    assert(remote.wiredSwapped() && remote.port() == Link::Wired);
+    assert(!remote.wiredSwapped() && remote.port() == Link::Wired);
     Remote restarted;
     restarted.loadWiredSwap(remote.wiredSwapped());
-    assert(restarted.wiredSwapped() && !restarted.armed());
+    assert(!restarted.wiredSwapped() && !restarted.armed());
     press(raw.b);
     assert(remote.selectedMotor() == 0);
     assert(logLines.empty());  // Includes the entire diagnostic and setup interval.
@@ -458,6 +510,7 @@ void testOwnership() {
     assert(!remote.armed());
     expect(0, 0, 0);
 }
+#endif
 }  // namespace
 
 uint32_t millis() { return now; }
@@ -482,10 +535,15 @@ void startSensors(SensorReadings &readings) {
 
 int main() {
     setup();
+    assert(Serial0.rx == 43 && Serial0.tx == 44);
     assert(mockUart(UART_NUM_0).mode == UART_MODE_RS485_HALF_DUPLEX);
     assert(mockUart(UART_NUM_0).rtsPin == 17 && mockUart(UART_NUM_0).boundInRx);
     assert(mockUart(UART_NUM_1).mode == UART_MODE_UART);
     assert(mockUart(UART_NUM_1).rtsPin == UART_PIN_NO_CHANGE);
+#if ROV_LINK_TEST
+    testBench();
+    std::puts("PASS paired bench handshake, disabled motors, telemetry and reconnect");
+#else
     testFromPanel({}, {2048, 2048, 2048});
     testFromPanel({{{3650, 2010, 400}, {3650, 2060, 400}, {400, 2140, 3650}}},
                   {2010, 2060, 2140});
@@ -494,4 +552,5 @@ int main() {
     testWireless();
     testOwnership();
     std::puts("PASS: paired RC + ROV loops, output directions, concurrent axes, LoRa timing, link arbitration, loss, ESTOP, zero and PWM fault");
+#endif
 }

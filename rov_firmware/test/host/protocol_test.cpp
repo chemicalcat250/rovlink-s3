@@ -62,14 +62,42 @@ void expectStopped() {
     assert(std::all_of(duties.begin(), duties.end(), [](unsigned duty) { return duty == 0; }));
 }
 
-void testSetupAndMotorCommands() {
-    assert(Serial0.baud == 115200 && Serial0.mode == SERIAL_8N1 && Serial0.rx == 44 && Serial0.tx == 43);
+void testSerialSetup() {
+    assert(Serial0.baud == 115200 && Serial0.mode == SERIAL_8N1 && Serial0.rx == 43 && Serial0.tx == 44);
     const auto &wired = mockUart(UART_NUM_0);
     assert(wired.mode == UART_MODE_RS485_HALF_DUPLEX && wired.rtsPin == 17 && wired.boundInRx);
     assert(pinModes[17] == OUTPUT && pinLevels[17] == LOW);
     assert(Serial1.baud == 115200 && Serial1.mode == SERIAL_8N1 && Serial1.rx == 5 && Serial1.tx == 4);
     assert(mockUart(UART_NUM_1).mode == UART_MODE_UART);
     assert(mockUart(UART_NUM_1).rtsPin == UART_PIN_NO_CHANGE);
+}
+
+#if ROV_LINK_TEST
+void testBenchLink() {
+    expect(command(Serial0, "HELLO"), "ACK,HELLO\n");
+    expect(command(Serial0, "LINK"), "LINK,NONE,BENCH\n");
+    expect(command(Serial0, "STATUS"), "STATUS,M1,OFF,0,F;M2,OFF,0,F;M4,OFF,0,F;ESTOP,0\n");
+    sensorStore->publishRange(ROBOT_SENSOR_OK, 500, millis());
+    expect(command(Serial0, "SENS,RANGE"), "SENS,RANGE,0,0,500\n");
+    for (auto *port : {&Serial0, &Serial1}) {
+        for (const char *cmd : {"M1,ON", "M2,SPD,90", "M4,DIR,R", "MOVE,FWD,80",
+                                "MOVE,MIX,40,-10", "MIXCFG,100"}) {
+            expect(command(*port, cmd), "ERR,PWM_FAULT\n");
+        }
+        expect(command(*port, "MOVE,STOP"), "OK,MOTION,STOP\n");
+        expect(command(*port, "ESTOP"), "OK,ESTOP\n");
+        expect(command(*port, "RESET"), "OK,RESET\n");
+        expect(command(*port, "M1,ON"), "ERR,PWM_FAULT\n");
+        expect(command(*port, "LINK"), "LINK,NONE,BENCH\n");
+    }
+    assert((pwmPins == std::array<int, 6>{}));
+    for (int pin : {39, 40, 41, 42, 16, 15, 7, 6}) {
+        assert(pinModes[pin] == OUTPUT && pinLevels[pin] == LOW);
+    }
+    expectStopped();
+}
+#else
+void testSetupAndMotorCommands() {
     assert((pwmPins == std::array<int, 6>{39, 40, 41, 42, 7, 6}));
     assert(pinModes[16] == OUTPUT && pinModes[15] == OUTPUT && pinLevels[16] == 0 && pinLevels[15] == 0);
     expectStopped();
@@ -312,6 +340,7 @@ void testRangeFrameAndPwmFault() {
     expect(command(Serial1, "MOVE,FWD,100"), "ERR,PWM_FAULT\n");
     expectStopped();
 }
+#endif
 
 }  // namespace
 
@@ -344,6 +373,11 @@ void startSensors(SensorReadings &readings) {
 
 int main() {
     setup();
+    testSerialSetup();
+#if ROV_LINK_TEST
+    testBenchLink();
+    std::puts("PASS: bench handshake, sensor reply, no PWM and no drive on either link");
+#else
     testSetupAndMotorCommands();
     testWiredTurnaround();
     testMotionAndArbitration();
@@ -353,4 +387,5 @@ int main() {
     testWiredSetupFailure();
     testRangeFrameAndPwmFault();
     std::puts("PASS: RS485 EN, turnaround and fault isolation, PWM and control, ESTOP, sensor snapshots and zeroing, binary telemetry, range and PWM fault");
+#endif
 }

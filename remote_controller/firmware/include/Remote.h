@@ -5,7 +5,7 @@
 
 namespace rc {
 
-enum class Health { Connecting, Ready, Busy, Locked, Fault };
+enum class Health { Connecting, Ready, Busy, Locked, Fault, Bench };
 enum class Notice { None, Zeroed, NoSample, Center, Saved, SaveFailed,
                     Calibrated, Unstable, CalibrationFailed };
 
@@ -40,6 +40,7 @@ public:
     void enableTelemetry() { pollSensors_ = true; }
     const Telemetry &telemetry() const { return telemetry_; }
     Health health() const { return health_; }
+    uint32_t benchReplies() const { return benchReplies_; }
     static constexpr std::array<int, 3> kLimits{80, 160, 255};
     int speedLimit() const { return kLimits[gear_]; }
     bool led(uint32_t now, Stage stage) const;
@@ -67,9 +68,10 @@ private:
     std::array<unsigned, 4> keyCounts_{};
     Notice notice_ = Notice::None;
     uint32_t noticeAt_ = 0;
-    bool swapped_ = false, pendingTest_ = false, blockArm_ = false;
+    bool swapped_ = true, pendingTest_ = false, blockArm_ = false;
     bool waiting_ = false, armed_ = false, claimed_ = false;
     uint32_t sentAt_ = 0, lastReply_ = 0, lastStatus_ = 0;
+    uint32_t benchReplies_ = 0;
     uint32_t gapMs_ = 0;
     // Start at full range. Only a deliberate FUNC tap changes the limit
     // during this power cycle, including across page changes and reconnects.

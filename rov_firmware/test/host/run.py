@@ -11,7 +11,6 @@ def main():
     build.mkdir(parents=True, exist_ok=True)
     cc = os.environ.get("CC", "gcc")
     cxx = os.environ.get("CXX", "g++")
-    executable = build / ("protocol_test.exe" if os.name == "nt" else "protocol_test")
     sensor_object = build / "robot_sensors.o"
     common = ["-Wall", "-Wextra", "-Iinclude"]
     source_names = ("BinaryTelemetry", "CommandFrame", "ControlProtocol", "Motor", "MotionController", "SensorReadings", "main")
@@ -21,17 +20,19 @@ def main():
         cwd=project,
         check=True,
     )
-    subprocess.run(
-        [
-            cxx, "-std=c++11", *common, "-Itest/host",
-            "test/host/protocol_test.cpp",
-            *(f"src/{name}.cpp" for name in source_names),
-            str(sensor_object), "-o", str(executable),
-        ],
-        cwd=project,
-        check=True,
-    )
-    subprocess.run([str(executable)], check=True)
+    for name, flags in (("protocol_test", []), ("bench_test", ["-DROV_LINK_TEST=1"])):
+        executable = build / (name + ".exe" if os.name == "nt" else name)
+        subprocess.run(
+            [
+                cxx, "-std=c++11", *common, *flags, "-Itest/host",
+                "test/host/protocol_test.cpp",
+                *(f"src/{source}.cpp" for source in source_names),
+                str(sensor_object), "-o", str(executable),
+            ],
+            cwd=project,
+            check=True,
+        )
+        subprocess.run([str(executable)], check=True)
 
 
 if __name__ == "__main__":

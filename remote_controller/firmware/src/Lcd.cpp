@@ -1,5 +1,6 @@
 #include <Arduino.h>
 #include <SPI.h>
+#include <atomic>
 #include <initializer_list>
 
 #include "RemoteBoard.h"
@@ -9,6 +10,7 @@ namespace rc {
 namespace {
 using namespace board;
 QueueHandle_t mailbox;
+std::atomic<uint32_t> frames{0};
 alignas(4) Screen frame;
 
 // U2.3 is SDO, not RESET. Only clock the bus with CS low. With CS
@@ -75,6 +77,7 @@ void lcdTask(void *) {
         command(0x2c);
         SPI.writePixels(frame.pixels, sizeof(frame.pixels));
         releaseLcd();
+        frames.fetch_add(1, std::memory_order_relaxed);
         digitalWrite(kLcdBacklight, kBacklightHigh);
     }
 }
@@ -97,6 +100,8 @@ bool beginLcd() {
     }
     return true;
 }
+
+uint32_t lcdFrames() { return frames.load(std::memory_order_relaxed); }
 
 void postLcd(const ScreenState &state) {
     if (mailbox) xQueueOverwrite(mailbox, &state);

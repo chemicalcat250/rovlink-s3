@@ -23,8 +23,8 @@ def main():
     def run(*args):
         subprocess.run(args, cwd=root, check=True)
 
-    def test(name, *extra):
-        exe = build / (name + (".exe" if os.name == "nt" else ""))
+    def test(name, *extra, suffix=""):
+        exe = build / (name + suffix + (".exe" if os.name == "nt" else ""))
         run(cxx, "-std=c++17", *common, *sources, f"test/host/{name}.cpp", *extra, "-o", exe)
         run(exe)
 
@@ -42,7 +42,9 @@ def main():
         run(cc, "-std=c11", *common, *includes, "-c", peer / "src/robot_sensors.c", "-o", sensors)
         names = ("main", "ControlProtocol", "CommandFrame", "Motor", "MotionController",
                  "BinaryTelemetry", "SensorReadings")
-        test("peer_test", *includes, *(peer / "src" / (n + ".cpp") for n in names), sensors)
+        paired = [*includes, *(peer / "src" / (n + ".cpp") for n in names), sensors]
+        test("peer_test", *paired)
+        test("peer_test", "-DROV_LINK_TEST=1", *paired, suffix="_bench")
 
 
 if __name__ == "__main__":

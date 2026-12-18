@@ -331,6 +331,44 @@ struct Rig {
     }
 };
 
+void testBench() {
+    Rig r;
+    r.remote = Remote{};
+    r.now = 0;
+    assert(r.remote.wiredSwapped() && r.remote.port() == Link::Wired);
+    auto handshake = [&] {
+        assert(r.tick(300) == "HELLO");
+        r.rx("ACK,HELLO\n", Link::Wired);
+        assert(r.tick(10) == "LINK");
+        r.rx("LINK,NONE,BENCH\n", Link::Wired);
+        assert(r.remote.health() == Health::Connecting);
+        assert(r.tick(10) == "STATUS");
+    };
+    handshake();
+    r.rx("STATUS,M1,OFF,0,F;\n", Link::Wired);
+    assert(!r.remote.benchReplies() && r.remote.health() == Health::Connecting);
+    Rig moving = r, locked = r;
+    moving.rx("STATUS,M1,ON,1,F;M2,OFF,0,F;M4,OFF,0,F;ESTOP,0\n", Link::Wired);
+    assert(moving.remote.health() == Health::Busy && !moving.remote.benchReplies());
+    locked.rx("STATUS,M1,OFF,0,F;M2,OFF,0,F;M4,OFF,0,F;ESTOP,1\n", Link::Wired);
+    assert(locked.remote.health() == Health::Locked && locked.tick(10, Action::Reset).empty());
+    r.rx(idle, Link::Wired);
+    assert(r.remote.health() == Health::Bench && r.remote.benchReplies() == 1);
+    for (auto action : {Action::KeyA, Action::Arm, Action::Reset, Action::Speed}) {
+        assert(r.tick(10, action).empty() && !r.remote.armed());
+    }
+    r.remote.enableTelemetry();
+    assert(r.tick(90) == "SENS,DEPTH");
+    r.rx("SENS,DEPTH,0,20,111,22,1,101,0,IDLE\n", Link::Wired);
+    assert(r.remote.telemetry().depth.valid && r.remote.benchReplies() == 1);
+    assert(r.tick(90) == "SENS,RANGE");
+    assert(r.tick(250).empty() && r.remote.health() == Health::Connecting);
+    handshake();
+    r.rx(idle, Link::Wired);
+    assert(r.remote.health() == Health::Bench && r.remote.benchReplies() == 2);
+    assert(r.tick(10, Action::Emergency) == "ESTOP");
+}
+
 void testOffline() {
     Rig r;
     assert(r.tick() == "HELLO");
@@ -526,6 +564,7 @@ int main() {
     testLeftXMigration();
     testNeutralAndCalibration();
     testDrive();
+    testBench();
     testOffline();
     testWaitingInterrupted();
     testLossAndPreemption();

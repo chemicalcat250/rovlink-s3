@@ -175,7 +175,11 @@ size_t ControlProtocol::execute(ControlLink source, char *command, CommandReply 
     } else if (count == 1 && equals(key, "STATUS")) {
         status(reply);
     } else if (count == 1 && equals(key, "LINK")) {
+#if ROV_LINK_TEST
+        std::snprintf(reply, sizeof(reply), "LINK,%s,BENCH", linkName(owner_));
+#else
         std::snprintf(reply, sizeof(reply), "LINK,%s,%s", linkName(owner_), pwmReady_ ? "READY" : "PWM_FAULT");
+#endif
     } else if (count == 1 && equals(key, "ESTOP")) {
         stopAll();
         estop_ = true;

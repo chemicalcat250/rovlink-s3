@@ -31,7 +31,9 @@ Calibration loadSettings() {
     Calibration cal{};
     if (prefs.begin(kNamespace, true)) {
         remote.loadDirections(prefs.getUChar(kDirectionKey, 0));
-        remote.loadWiredSwap(prefs.getBool(kWiredKey, false));
+#ifndef ROV_LINK_TEST
+        remote.loadWiredSwap(prefs.getBool(kWiredKey, remote.wiredSwapped()));
+#endif
         if (prefs.getBytesLength(kCalKey) == sizeof(cal))
             prefs.getBytes(kCalKey, cal.data(), sizeof(cal));
         prefs.end();
@@ -91,7 +93,7 @@ void drain(HardwareSerial &serial, Link port, uint32_t now) {
 
 void report(const Sample &raw, const Input &in) {
     constexpr const char *stages[] = {"STARTING", "READY", "ADC_FAULT"};
-    constexpr const char *states[] = {"CONNECTING", "READY", "BUSY", "LOCKED", "PWM_FAULT"};
+    constexpr const char *states[] = {"CONNECTING", "READY", "BUSY", "LOCKED", "PWM_FAULT", "BENCH"};
     const char *state = remote.selfTest() ? "SELFTEST" :
         remote.page() == Page::Direction ? "DIRECTION" : states[unsigned(remote.health())];
     const auto pins = board::wiredPins(remote.wiredSwapped());
@@ -101,6 +103,9 @@ void report(const Sample &raw, const Input &in) {
            unsigned(remote.armed()), remote.speedLimit(), raw.adc[0], raw.adc[1], raw.adc[2],
            in.sticks[0], in.sticks[1], in.sticks[2], unsigned(in.centered),
            unsigned(raw.stop), unsigned(raw.b), unsigned(raw.func), unsigned(raw.a));
+#ifdef ROV_LINK_TEST
+    logUsb("LCD frames=%u bench_status=%u\n", unsigned(lcdFrames()), remote.benchReplies());
+#endif
 }
 }  // namespace
 
@@ -122,7 +127,11 @@ void setup() {
     analogSetAttenuation(ADC_11db);
     const Sample boot = readPanel();
     const bool corrected = panel.begin(millis(), boot, saved);
+#ifndef ROV_LINK_TEST
     if (corrected && !saveCalibration(panel.calibration())) logUsb("X polarity correction not saved\n");
+#else
+    (void)corrected;
+#endif
     lcdStarted = beginLcd();
     if (lcdStarted) remote.enableTelemetry();
     else logUsb("LCD startup failed\n");
@@ -130,13 +139,19 @@ void setup() {
 
 void loop() {
     const uint32_t now = millis();
+    wiredTx.releaseIfIdle();
     if (remote.port() == Link::Wired && Serial0) drain(Serial0, Link::Wired, now);
     drain(Serial1, Link::Radio, now);
     if (now - sampledAt >= 5) {
         sampledAt = now;
         const Sample raw = readPanel();
         const auto oldCalibration = panel.calibration();
-        const Input in = panel.sample(now, raw, remote.page());
+        Input in = panel.sample(now, raw, remote.page());
+#ifdef ROV_LINK_TEST
+        // Keep the powered bench on its live dashboard without saving settings.
+        if (in.action != Action::Emergency && in.action != Action::KeyStop)
+            in.action = Action::None;
+#endif
         const auto oldDirections = remote.directionMask();
         const bool oldSwap = remote.wiredSwapped();
         const Link oldPort = remote.port();
@@ -149,7 +164,10 @@ void loop() {
             auto &uart = remote.port() == Link::Radio ? Serial1 : Serial0;
             char line[40];
             const int n = std::snprintf(line, sizeof(line), "%s\n", cmd);
-            if (n > 0 && n < int(sizeof(line))) uart.write(line, n);
+            if (n > 0 && n < int(sizeof(line))) {
+                if (remote.port() == Link::Wired) wiredTx.start();
+                uart.write(line, n);
+            }
             logUsb("%s TX %s\n", linkName(remote.port()), cmd);
         }
         if (oldDirections != remote.directionMask()) {
